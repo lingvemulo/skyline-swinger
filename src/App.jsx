@@ -2,7 +2,7 @@ import React, { useRef, useEffect, useState, useCallback } from 'react';
 import * as THREE from 'three';
 import { buildHero, OUTFITS } from './hero.js';
 import { loadRealHero } from './hero-real.js';
-import { loadPeople, peopleReady, makeRealPerson, randomCivilian, loadRocketbox, rocketboxCount } from './people.js';
+import { loadPeople, peopleReady, makeRealPerson, randomCivilian, loadRocketbox, rocketboxCount, loadBeachPeople, mhCount, beachLoaded } from './people.js';
 import { metalMaterial, setMetalEnv } from './surfaces.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { createBosses, ARENA } from './bosses.js';
@@ -864,7 +864,7 @@ export default function SkylineSwingerMobile() {
     }
     // is there a building at street level here (with a margin)?
     // Countryside + farms (north), beach + sea (south): see outskirts.js
-    const outskirts = createOutskirts(THREE, scene, { CITY_SIZE, addRoofBox, peopleReady, makeRealPerson, randomCivilian });
+    const outskirts = createOutskirts(THREE, scene, { CITY_SIZE, addRoofBox, peopleReady, makeRealPerson, randomCivilian, beachReady: beachLoaded });
     // player = the hero's car: may leave the city (traffic stays inside)
     function streetBlocked(x, z, m, player = false) {
       if (Math.abs(x) > CITY_SIZE - 4 || Math.abs(z) > CITY_SIZE - 4) {
@@ -1038,6 +1038,7 @@ export default function SkylineSwingerMobile() {
     // cheap shape-built version.
     loadPeople(THREE);
     loadRocketbox();
+    loadBeachPeople();
     function realLOD(p, dt, near, clip, speed = 1) {
       // made before the high-detail people had loaded: swap while out of sight
       if (!near && p.real && !p.real.rocketbox && p.spec.wantRb && !p.spec.rb && rocketboxCount() > 0) {
@@ -3558,7 +3559,7 @@ export default function SkylineSwingerMobile() {
         focus,
         hurt: (n) => damagePlayer(n),
         toiletPeople: indoorPeople.filter(p => p.onToilet),
-        pedestrians, scene, camera, rocketboxCount, makeRealPerson, randomCivilian,
+        pedestrians, scene, camera, rocketboxCount, mhCount, makeRealPerson, randomCivilian,
       };
     }
     animate();
@@ -4292,6 +4293,15 @@ export default function SkylineSwingerMobile() {
             Start Swinging
           </button>
           <RatingBadges size={1} style={{ marginTop: 22 }} />
+          <details style={{ marginTop: 14, fontSize: 11, opacity: 0.75, maxWidth: 420, textAlign: 'center' }}>
+            <summary style={{ cursor: 'pointer' }}>Credits</summary>
+            <div style={{ marginTop: 6, lineHeight: 1.5 }}>
+              City people: Microsoft Rocketbox avatars (© 2020 Microsoft, MIT licence).<br />
+              Beach people: made with MakeHuman / MPFB (CC0). Swimwear (CC BY) by mindfront,
+              elvs and punkduck, from the MakeHuman community asset packs.<br />
+              Hero, characters and animations: Quaternius (CC0). Cars: Kenney (CC0).
+            </div>
+          </details>
         </div>
       )}
     </div>

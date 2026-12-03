@@ -200,6 +200,13 @@ export function makeRealPerson(spec) {
   if (!A) return null;
   if (spec.rb === undefined) spec.rb = null;
   if (!spec.rb && spec.wantRb) spec.rb = pickRb(spec.sex, spec.outfit && spec.outfit.pantsDown);
+  // beach people, and men on the toilet (shirtless, trunks as boxers - Bonnie OK'd): MakeHuman bodies
+  const o = spec.outfit || {};
+  if (spec.beachWear || (o.pantsDown && spec.sex === 'male')) {
+    if (!spec.mh) spec.mh = pickMh(spec.sex);
+    if (spec.mh) return makeRocketboxPerson(spec, MH[spec.mh]);
+    if (spec.beachWear) return null; // wait until they've loaded (never fall back to bare bodies)
+  }
   if (rbFits(spec)) return makeRocketboxPerson(spec);
   const THREE = A.THREE;
   const src = A.bodies[spec.sex === 'female' ? 'female' : 'male'];
@@ -389,11 +396,14 @@ const RB_MAP = {
   thigh_r: 'Bip01_R_Thigh', calf_r: 'Bip01_R_Calf', foot_r: 'Bip01_R_Foot', ball_r: 'Bip01_R_Toe0',
 };
 const RB_ORDER = Object.keys(RB_MAP); // parents come before children
+RB_MAP.middle_01_l = 'Bip01_L_Finger2'; RB_MAP.middle_01_r = 'Bip01_R_Finger2'; // only used to aim the hands
+// MakeHuman (MPFB "game engine" rig) uses our own bone names
+const MH_MAP = Object.fromEntries([...RB_ORDER, 'middle_01_l', 'middle_01_r'].map(k => [k, k === 'Head' ? 'head' : k]));
 // which bone each one points at (used to line the two rest poses up)
 const RB_DIR = {
   spine_01: 'spine_02', spine_02: 'spine_03', spine_03: 'neck_01', neck_01: 'Head',
-  clavicle_l: 'upperarm_l', upperarm_l: 'lowerarm_l', lowerarm_l: 'hand_l', hand_l: ['middle_01_l', 'Bip01_L_Finger2'],
-  clavicle_r: 'upperarm_r', upperarm_r: 'lowerarm_r', lowerarm_r: 'hand_r', hand_r: ['middle_01_r', 'Bip01_R_Finger2'],
+  clavicle_l: 'upperarm_l', upperarm_l: 'lowerarm_l', lowerarm_l: 'hand_l', hand_l: 'middle_01_l',
+  clavicle_r: 'upperarm_r', upperarm_r: 'lowerarm_r', lowerarm_r: 'hand_r', hand_r: 'middle_01_r',
   thigh_l: 'calf_l', calf_l: 'foot_l', foot_l: 'ball_l', thigh_r: 'calf_r', calf_r: 'foot_r', foot_r: 'ball_r',
 };
 const RB = {}; // name -> { scene, sex, child, rig, clips }
@@ -420,7 +430,7 @@ export function loadRocketbox() {
           if (m && m.map) m.map.anisotropy = 4;
           if (m && /opacity/i.test(m.name)) { m.alphaTest = 0.5; m.transparent = false; }
         });
-        RB[name] = { scene: g.scene, sex, child: !!child, rig: null, clips: {} };
+        RB[name] = { scene: g.scene, sex, child: !!child, rig: null, clips: {}, map: RB_MAP };
       } catch (e) { console.warn('person failed to load', name, e); }
     }
   })();
@@ -433,7 +443,8 @@ function rbRig(rb) {
   const S = SkeletonUtils.clone(A.bodies.male.scene);
   const T = SkeletonUtils.clone(rb.scene);
   S.updateMatrixWorld(true); T.updateMatrixWorld(true);
-  const sB = (k) => S.getObjectByName(k), tB = (k) => T.getObjectByName(RB_MAP[k] || k);
+  const map = rb.map;
+  const sB = (k) => S.getObjectByName(k), tB = (k) => T.getObjectByName(map[k] || k);
   const wp = (o) => o.getWorldPosition(new THREE.Vector3());
   const wq = (o) => o.getWorldQuaternion(new THREE.Quaternion());
   // 1. bend the Rocketbox rest pose so every limb points the same way as ours
@@ -452,7 +463,7 @@ function rbRig(rb) {
   }
   // 2. per-bone offset between the two skeletons' axes
   const C = {}, parentKey = {};
-  const tNames = Object.fromEntries(RB_ORDER.map(k => [RB_MAP[k], k]));
+  const tNames = Object.fromEntries(RB_ORDER.map(k => [map[k], k]));
   for (const k of RB_ORDER) {
     const sb = sB(k), tb = tB(k);
     if (!sb || !tb) continue;
@@ -509,8 +520,8 @@ function rbClip(rb, name) {
   }
   action.stop();
   rig.mixer.uncacheAction(src);
-  const tracks = [new THREE.VectorKeyframeTrack(RB_MAP.pelvis + '.position', times, pos)];
-  for (const k of RB_ORDER) if (q[k]) tracks.push(new THREE.QuaternionKeyframeTrack(RB_MAP[k] + '.quaternion', times, q[k]));
+  const tracks = [new THREE.VectorKeyframeTrack(rb.map.pelvis + '.position', times, pos)];
+  for (const k of RB_ORDER) if (q[k]) tracks.push(new THREE.QuaternionKeyframeTrack(rb.map[k] + '.quaternion', times, q[k]));
   return (rb.clips[name] = new THREE.AnimationClip(name, src.duration, tracks));
 }
 
@@ -521,22 +532,22 @@ function rbFits(spec) {
   return spec.rb && RB[spec.rb] && o.mode === 'clothes' && o.top !== 'skin' && o.shoes !== 'skin';
 }
 
-function makeRocketboxPerson(spec) {
+function makeRocketboxPerson(spec, entry) {
   const THREE = A.THREE;
-  const rb = RB[spec.rb];
+  const rb = entry || RB[spec.rb];
   const model = SkeletonUtils.clone(rb.scene);
   const group = new THREE.Group();
   group.add(model);
   model.scale.setScalar(spec.rbScale || 1);
   let mat = null, bodyMesh = null;
   model.traverse(o => { if (o.isMesh && !mat && /body/i.test(o.material.name)) { mat = o.material; bodyMesh = o; } });
-  if (spec.outfit && spec.outfit.pantsDown && bodyMesh) {
+  if (!entry && spec.outfit && spec.outfit.pantsDown && bodyMesh) {
     // toilet gag: trousers repainted down round the ankles, bare legs, striped boxers on
     bodyMesh.material = mat = pantsDownMaterial(THREE, rb, model, bodyMesh);
   }
-  const B = (n) => model.getObjectByName(RB_MAP[n] || n) || model.getObjectByName(n);
+  const B = (n) => model.getObjectByName(rb.map[n] || n) || model.getObjectByName(n);
   const person = rigPerson({ group, model, setOutfit: () => {}, U: {}, mat, spec, clipFor: (name) => rbClip(rb, name), B });
-  person.rocketbox = spec.rb;
+  person.rocketbox = entry ? entry.name : spec.rb;
   return person;
 }
 
@@ -610,4 +621,39 @@ function pickRb(sex, adultOnly) {
   const kids = names.filter(n => RB[n].child);
   const pool = !adultOnly && kids.length && Math.random() < 0.12 ? kids : adults.length ? adults : names;
   return pool[Math.floor(Math.random() * pool.length)];
+}
+
+// ---------- beach people: MakeHuman / MPFB bodies in swimwear ----------
+// (public/models/beach, built by assets-source/makehuman/tools. Skins CC0;
+// swim trunks + swimsuits CC-BY - see the Credits on the start screen.)
+const MH_LIST = ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'f1', 'f2', 'f3', 'f4', 'f5', 'f6'];
+const MH = {};
+let mhLoading = null, mhDone = false;
+export function mhCount() { return Object.keys(MH).length; }
+export function beachLoaded() { return mhDone; }
+export function loadBeachPeople() {
+  if (mhLoading) return mhLoading;
+  const loader = new GLTFLoader();
+  mhLoading = (async () => {
+    await loading;
+    for (const name of MH_LIST) {
+      try {
+        const g = await loader.loadAsync('/models/beach/' + name + '.glb');
+        g.scene.traverse(o => {
+          if (!o.isMesh) return;
+          o.castShadow = true;
+          o.frustumCulled = false;
+          const m = o.material;
+          if (m && m.alphaTest > 0) m.transparent = false;
+        });
+        MH[name] = { name, scene: g.scene, sex: name[0] === 'm' ? 'male' : 'female', rig: null, clips: {}, map: MH_MAP };
+      } catch (e) { console.warn('beach person failed to load', name, e); }
+    }
+    mhDone = true;
+  })();
+  return mhLoading;
+}
+function pickMh(sex) {
+  const pool = Object.keys(MH).filter(n => MH[n].sex === sex);
+  return pool.length ? pool[Math.floor(Math.random() * pool.length)] : null;
 }

@@ -36,7 +36,7 @@ function speckle(ctx, w, h, n, colors, size = 2) {
 }
 
 export function createOutskirts(THREE, scene, opts) {
-  const { CITY_SIZE, addRoofBox, peopleReady, makeRealPerson, randomCivilian } = opts;
+  const { CITY_SIZE, addRoofBox, peopleReady, makeRealPerson, randomCivilian, beachReady = () => true } = opts;
   const C = CITY_SIZE;
   const obstacles = []; // {x, z, hw, hd} boxes cars can't drive through
   const trees = [];     // {x, z, r}
@@ -466,6 +466,7 @@ export function createOutskirts(THREE, scene, opts) {
   const SUIT_COLS = ['#e63946', '#1d3557', '#2a9d8f', '#f4a261', '#7b2cbf', '#ff6f91', '#0077b6', '#ffb703'];
   function swimSpec() {
     const sp = randomCivilian();
+    sp.beachWear = true; // realistic MakeHuman people in real swimwear (people.js)
     const col = pick(SUIT_COLS);
     sp.outfit = sp.sex === 'female'
       ? { mode: 'clothes', top: col, sleeve: 'skin', legs: col, shoes: 'skin', shorts: true }   // one-piece swimsuit
@@ -489,7 +490,7 @@ export function createOutskirts(THREE, scene, opts) {
     for (const u of umbrellaSpots.slice(0, 7)) add('stand', u.x + 1.6, u.z - 1);
   }
   animated.push((dt, t, hp) => {
-    if (!peopleMade && peopleReady()) makeBeachPeople();
+    if (!peopleMade && peopleReady() && beachReady()) makeBeachPeople();
     for (const b of beachPeople) {
       const g = b.p.group;
       const near = Math.abs(g.position.x - hp.x) < 160 && Math.abs(g.position.z - hp.z) < 160;
