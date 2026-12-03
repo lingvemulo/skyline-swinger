@@ -76,6 +76,8 @@ export function randomCivilian() {
     hairColour: pick(HAIR_COLOURS),
     outfit: { mode: 'clothes', top: pick(TOPS), sleeve: tshirt ? 'skin' : null, legs: pick(LEGS), shoes: pick(SHOES), shorts: Math.random() < 0.15 },
     scale: (female ? 0.94 : 1.0) * (0.95 + Math.random() * 0.08),
+    wantRb: true, // use a high-detail Rocketbox person when one has loaded
+    rbScale: 0.96 + Math.random() * 0.08,
     slim: 0.6 + Math.random() * 0.4,
   };
 }
@@ -196,6 +198,9 @@ function outfitMaterial(THREE, base, eye) {
 // returns { group, model, play(name, { fade, once, speed }), update(dt), bone(name), armsUp, wave, hold, phone, setOutfit(o) }
 export function makeRealPerson(spec) {
   if (!A) return null;
+  if (spec.rb === undefined) spec.rb = null;
+  if (!spec.rb && spec.wantRb) spec.rb = pickRb(spec.sex);
+  if (rbFits(spec)) return makeRocketboxPerson(spec);
   const THREE = A.THREE;
   const src = A.bodies[spec.sex === 'female' ? 'female' : 'male'];
   const model = SkeletonUtils.clone(src.scene);
@@ -269,11 +274,16 @@ export function makeRealPerson(spec) {
   }
   setOutfit(spec.outfit || { mode: 'clothes' });
 
-  // ---- animation ----
+  return rigPerson({ group, model, setOutfit, U, mat, spec, clipFor: (name) => A.clips[name], B: (n) => model.getObjectByName(n) });
+}
+
+// shared by both kinds of realistic people: animation player + arm poses
+function rigPerson({ group, model, setOutfit, U, mat, spec, clipFor, B }) {
+  const THREE = A.THREE;
   const mixer = new THREE.AnimationMixer(model);
   const actions = {};
   const act = (name) => {
-    if (!actions[name] && A.clips[name]) actions[name] = mixer.clipAction(A.clips[name]);
+    if (!actions[name]) { const c = clipFor(name); if (c) actions[name] = mixer.clipAction(c); }
     return actions[name];
   };
   let cur = null, curName = '';
@@ -294,7 +304,6 @@ export function makeRealPerson(spec) {
   play(spec.idle || 'Idle_Loop', { fade: 0 });
   mixer.update(startOffset);
 
-  const B = (n) => model.getObjectByName(n);
   const bones = { uaR: B('upperarm_r'), laR: B('lowerarm_r'), hR: B('hand_r'), uaL: B('upperarm_l'), laL: B('lowerarm_l'), hL: B('hand_l') };
   const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _q = new THREE.Quaternion(), _pq = new THREE.Quaternion(), _wq = new THREE.Quaternion(), _d = new THREE.Vector3();
   function aim(b, child, dir, w) {
@@ -356,4 +365,183 @@ export function makeRealPerson(spec) {
     },
   };
   return person;
+}
+
+// ---------- high-detail city people: Microsoft Rocketbox (MIT licence) ----------
+// 16 scanned-look people with their own clothes, faces and hair painted in
+// (public/models/people, packed by assets-source/rocketbox/tools). Their
+// skeleton is a 3ds Max "Biped", so our animation clips are converted to it
+// once per person-type (retargeted: every bone copies the source bone's
+// world rotation, after first bending the Rocketbox A-pose into our T-pose).
+const RB_LIST = [
+  ['female_adult_01', 'female'], ['female_adult_03', 'female'], ['female_adult_05', 'female'], ['female_adult_07', 'female'],
+  ['female_adult_09', 'female'], ['female_adult_11', 'female'], ['female_adult_13', 'female'],
+  ['male_adult_01', 'male'], ['male_adult_03', 'male'], ['male_adult_05', 'male'], ['male_adult_07', 'male'],
+  ['male_adult_09', 'male'], ['male_adult_11', 'male'], ['male_adult_13', 'male'],
+  ['female_child_01', 'female', true], ['male_child_01', 'male', true],
+];
+// our bone -> Rocketbox bone (GLTFLoader turns spaces into _)
+const RB_MAP = {
+  pelvis: 'Bip01_Pelvis', spine_01: 'Bip01_Spine', spine_02: 'Bip01_Spine1', spine_03: 'Bip01_Spine2', neck_01: 'Bip01_Neck', Head: 'Bip01_Head',
+  clavicle_l: 'Bip01_L_Clavicle', upperarm_l: 'Bip01_L_UpperArm', lowerarm_l: 'Bip01_L_Forearm', hand_l: 'Bip01_L_Hand',
+  clavicle_r: 'Bip01_R_Clavicle', upperarm_r: 'Bip01_R_UpperArm', lowerarm_r: 'Bip01_R_Forearm', hand_r: 'Bip01_R_Hand',
+  thigh_l: 'Bip01_L_Thigh', calf_l: 'Bip01_L_Calf', foot_l: 'Bip01_L_Foot', ball_l: 'Bip01_L_Toe0',
+  thigh_r: 'Bip01_R_Thigh', calf_r: 'Bip01_R_Calf', foot_r: 'Bip01_R_Foot', ball_r: 'Bip01_R_Toe0',
+};
+const RB_ORDER = Object.keys(RB_MAP); // parents come before children
+// which bone each one points at (used to line the two rest poses up)
+const RB_DIR = {
+  spine_01: 'spine_02', spine_02: 'spine_03', spine_03: 'neck_01', neck_01: 'Head',
+  clavicle_l: 'upperarm_l', upperarm_l: 'lowerarm_l', lowerarm_l: 'hand_l', hand_l: ['middle_01_l', 'Bip01_L_Finger2'],
+  clavicle_r: 'upperarm_r', upperarm_r: 'lowerarm_r', lowerarm_r: 'hand_r', hand_r: ['middle_01_r', 'Bip01_R_Finger2'],
+  thigh_l: 'calf_l', calf_l: 'foot_l', foot_l: 'ball_l', thigh_r: 'calf_r', calf_r: 'foot_r', foot_r: 'ball_r',
+};
+const RB = {}; // name -> { scene, sex, child, rig, clips }
+let rbLoading = null;
+
+export function rocketboxCount() { return Object.keys(RB).length; }
+
+// loads the people one after another in the background (about 0.7 MB each)
+export function loadRocketbox() {
+  if (rbLoading) return rbLoading;
+  const loader = new GLTFLoader();
+  rbLoading = (async () => {
+    await loading;
+    const order = [...RB_LIST].sort(() => Math.random() - 0.5);
+    for (const [name, sex, child] of order) {
+      try {
+        const g = await loader.loadAsync('/models/people/' + name + '.glb');
+        g.scene.traverse(o => {
+          if (/^Bip0\d_/.test(o.name)) o.name = o.name.replace(/^Bip0\d_/, 'Bip01_'); // the kids' skeletons say Bip02
+          if (!o.isMesh) return;
+          o.castShadow = true;
+          o.frustumCulled = false;
+          const m = o.material;
+          if (m && m.map) m.map.anisotropy = 4;
+          if (m && /opacity/i.test(m.name)) { m.alphaTest = 0.5; m.transparent = false; }
+        });
+        RB[name] = { scene: g.scene, sex, child: !!child, rig: null, clips: {} };
+      } catch (e) { console.warn('person failed to load', name, e); }
+    }
+  })();
+  return rbLoading;
+}
+
+function rbRig(rb) {
+  if (rb.rig) return rb.rig;
+  const THREE = A.THREE;
+  const S = SkeletonUtils.clone(A.bodies.male.scene);
+  const T = SkeletonUtils.clone(rb.scene);
+  S.updateMatrixWorld(true); T.updateMatrixWorld(true);
+  const sB = (k) => S.getObjectByName(k), tB = (k) => T.getObjectByName(RB_MAP[k] || k);
+  const wp = (o) => o.getWorldPosition(new THREE.Vector3());
+  const wq = (o) => o.getWorldQuaternion(new THREE.Quaternion());
+  // 1. bend the Rocketbox rest pose so every limb points the same way as ours
+  for (const k of RB_ORDER) {
+    const d = RB_DIR[k];
+    if (!d) continue;
+    const [sk, tk] = Array.isArray(d) ? d : [d, d];
+    const sc = sB(sk), tc = tB(tk), sb = sB(k), tb = tB(k);
+    if (!sc || !tc || !sb || !tb) continue;
+    const sDir = wp(sc).sub(wp(sb)).normalize();
+    const tDir = wp(tc).sub(wp(tb)).normalize();
+    const q = new THREE.Quaternion().setFromUnitVectors(tDir, sDir);
+    const w = wq(tb).premultiply(q);
+    tb.quaternion.copy(wq(tb.parent).invert().multiply(w));
+    tb.updateMatrixWorld(true);
+  }
+  // 2. per-bone offset between the two skeletons' axes
+  const C = {}, parentKey = {};
+  const tNames = Object.fromEntries(RB_ORDER.map(k => [RB_MAP[k], k]));
+  for (const k of RB_ORDER) {
+    const sb = sB(k), tb = tB(k);
+    if (!sb || !tb) continue;
+    C[k] = wq(sb).invert().multiply(wq(tb));
+    parentKey[k] = tNames[tb.parent.name] || null;
+  }
+  const tPelvis = tB('pelvis');
+  const sBones = Object.fromEntries(RB_ORDER.map(k => [k, sB(k)]));
+  const rig = {
+    S, C, parentKey, sBones,
+    staticParentQ: wq(tPelvis.parent),
+    pelvisParentInv: tPelvis.parent.matrixWorld.clone().invert(),
+    sPelvisRest: wp(sB('pelvis')), tPelvisRest: wp(tPelvis),
+    k: wp(tPelvis).y / wp(sB('pelvis')).y, // leg length ratio
+    mixer: new THREE.AnimationMixer(S),
+  };
+  rb.rig = rig;
+  return rig;
+}
+
+// convert one of our animation clips to a Rocketbox person (cached per person-type)
+function rbClip(rb, name) {
+  if (rb.clips[name] !== undefined) return rb.clips[name];
+  const src = A.clips[name];
+  if (!src) return (rb.clips[name] = null);
+  const THREE = A.THREE;
+  const rig = rbRig(rb);
+  const S = rig.S;
+  const action = rig.mixer.clipAction(src);
+  action.reset().play();
+  const fps = 30, n = Math.max(2, Math.ceil(src.duration * fps) + 1);
+  const times = new Float32Array(n);
+  const q = {}; for (const k of RB_ORDER) if (rig.C[k]) q[k] = new Float32Array(n * 4);
+  const pos = new Float32Array(n * 3);
+  const W = {}, tmp = new THREE.Quaternion(), pw = new THREE.Quaternion(), v = new THREE.Vector3();
+  for (let i = 0; i < n; i++) {
+    const t = Math.min(i / fps, src.duration);
+    times[i] = t;
+    action.time = t;
+    rig.mixer.update(0);
+    S.updateMatrixWorld(true);
+    for (const k of RB_ORDER) {
+      if (!rig.C[k]) continue;
+      const w = rig.sBones[k].getWorldQuaternion(new THREE.Quaternion()).multiply(rig.C[k]);
+      W[k] = w;
+      const p = rig.parentKey[k];
+      pw.copy(p ? W[p] : rig.staticParentQ).invert();
+      tmp.copy(pw).multiply(w);
+      tmp.toArray(q[k], i * 4);
+    }
+    rig.sBones.pelvis.getWorldPosition(v);
+    v.sub(rig.sPelvisRest).multiplyScalar(rig.k).add(rig.tPelvisRest).applyMatrix4(rig.pelvisParentInv);
+    v.toArray(pos, i * 3);
+  }
+  action.stop();
+  rig.mixer.uncacheAction(src);
+  const tracks = [new THREE.VectorKeyframeTrack(RB_MAP.pelvis + '.position', times, pos)];
+  for (const k of RB_ORDER) if (q[k]) tracks.push(new THREE.QuaternionKeyframeTrack(RB_MAP[k] + '.quaternion', times, q[k]));
+  return (rb.clips[name] = new THREE.AnimationClip(name, src.duration, tracks));
+}
+
+// can this spec be shown as a Rocketbox person? (their clothes are painted in,
+// so swimsuits / trousers-down / suits stay on the outfit-shader bodies)
+function rbFits(spec) {
+  const o = spec.outfit || {};
+  return spec.rb && RB[spec.rb] && o.mode === 'clothes' && !o.pantsDown && o.top !== 'skin' && o.shoes !== 'skin';
+}
+
+function makeRocketboxPerson(spec) {
+  const THREE = A.THREE;
+  const rb = RB[spec.rb];
+  const model = SkeletonUtils.clone(rb.scene);
+  const group = new THREE.Group();
+  group.add(model);
+  model.scale.setScalar(spec.rbScale || 1);
+  let mat = null;
+  model.traverse(o => { if (o.isMesh && !mat && /body/i.test(o.material.name)) mat = o.material; });
+  const B = (n) => model.getObjectByName(RB_MAP[n] || n) || model.getObjectByName(n);
+  const person = rigPerson({ group, model, setOutfit: () => {}, U: {}, mat, spec, clipFor: (name) => rbClip(rb, name), B });
+  person.rocketbox = spec.rb;
+  return person;
+}
+
+// pick a Rocketbox person for a civilian spec (once some have loaded)
+function pickRb(sex) {
+  const names = Object.keys(RB);
+  if (!names.length) return null;
+  const adults = names.filter(n => RB[n].sex === sex && !RB[n].child);
+  const kids = names.filter(n => RB[n].child);
+  const pool = kids.length && Math.random() < 0.12 ? kids : adults.length ? adults : names;
+  return pool[Math.floor(Math.random() * pool.length)];
 }

@@ -2,7 +2,7 @@ import React, { useRef, useEffect, useState, useCallback } from 'react';
 import * as THREE from 'three';
 import { buildHero, OUTFITS } from './hero.js';
 import { loadRealHero } from './hero-real.js';
-import { loadPeople, peopleReady, makeRealPerson, randomCivilian } from './people.js';
+import { loadPeople, peopleReady, makeRealPerson, randomCivilian, loadRocketbox, rocketboxCount } from './people.js';
 import { metalMaterial, setMetalEnv } from './surfaces.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { createBosses, ARENA } from './bosses.js';
@@ -1037,7 +1037,13 @@ export default function SkylineSwingerMobile() {
     // made the first time they're near the hero; near = realistic, far = the
     // cheap shape-built version.
     loadPeople(THREE);
+    loadRocketbox();
     function realLOD(p, dt, near, clip, speed = 1) {
+      // made before the high-detail people had loaded: swap while out of sight
+      if (!near && p.real && !p.real.rocketbox && p.spec.wantRb && !p.spec.rb && rocketboxCount() > 0) {
+        p.grp.remove(p.real.group);
+        p.real = null;
+      }
       if (near && !p.real && peopleReady()) {
         p.real = makeRealPerson(p.spec);
         if (p.real) {
@@ -3552,6 +3558,7 @@ export default function SkylineSwingerMobile() {
         focus,
         hurt: (n) => damagePlayer(n),
         toiletPeople: indoorPeople.filter(p => p.onToilet),
+        pedestrians, scene, camera, rocketboxCount, makeRealPerson, randomCivilian,
       };
     }
     animate();
