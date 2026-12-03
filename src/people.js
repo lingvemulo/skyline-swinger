@@ -199,7 +199,7 @@ function outfitMaterial(THREE, base, eye) {
 export function makeRealPerson(spec) {
   if (!A) return null;
   if (spec.rb === undefined) spec.rb = null;
-  if (!spec.rb && spec.wantRb) spec.rb = pickRb(spec.sex);
+  if (!spec.rb && spec.wantRb) spec.rb = pickRb(spec.sex, spec.outfit && spec.outfit.pantsDown);
   if (rbFits(spec)) return makeRocketboxPerson(spec);
   const THREE = A.THREE;
   const src = A.bodies[spec.sex === 'female' ? 'female' : 'male'];
@@ -518,7 +518,7 @@ function rbClip(rb, name) {
 // so swimsuits / trousers-down / suits stay on the outfit-shader bodies)
 function rbFits(spec) {
   const o = spec.outfit || {};
-  return spec.rb && RB[spec.rb] && o.mode === 'clothes' && !o.pantsDown && o.top !== 'skin' && o.shoes !== 'skin';
+  return spec.rb && RB[spec.rb] && o.mode === 'clothes' && o.top !== 'skin' && o.shoes !== 'skin';
 }
 
 function makeRocketboxPerson(spec) {
@@ -528,20 +528,86 @@ function makeRocketboxPerson(spec) {
   const group = new THREE.Group();
   group.add(model);
   model.scale.setScalar(spec.rbScale || 1);
-  let mat = null;
-  model.traverse(o => { if (o.isMesh && !mat && /body/i.test(o.material.name)) mat = o.material; });
+  let mat = null, bodyMesh = null;
+  model.traverse(o => { if (o.isMesh && !mat && /body/i.test(o.material.name)) { mat = o.material; bodyMesh = o; } });
+  if (spec.outfit && spec.outfit.pantsDown && bodyMesh) {
+    // toilet gag: trousers repainted down round the ankles, bare legs, striped boxers on
+    bodyMesh.material = mat = pantsDownMaterial(THREE, rb, model, bodyMesh);
+  }
   const B = (n) => model.getObjectByName(RB_MAP[n] || n) || model.getObjectByName(n);
   const person = rigPerson({ group, model, setOutfit: () => {}, U: {}, mat, spec, clipFor: (name) => rbClip(rb, name), B });
   person.rocketbox = spec.rb;
   return person;
 }
 
+// the person's own skin colour, read from their hands in the texture
+function rbSkin(THREE, rb, mesh) {
+  if (rb.skin) return rb.skin;
+  const col = new THREE.Color('#d9a888');
+  try {
+    const g = mesh.geometry, img = mesh.material.map && mesh.material.map.image;
+    const bones = mesh.skeleton.bones;
+    const handIdx = new Set(bones.map((b, i) => /_Hand$/.test(b.name) ? i : -1).filter(i => i >= 0));
+    const si = g.attributes.skinIndex, sw = g.attributes.skinWeight, uv = g.attributes.uv;
+    const cv = document.createElement('canvas');
+    cv.width = img.width; cv.height = img.height;
+    const cx = cv.getContext('2d');
+    cx.drawImage(img, 0, 0);
+    const data = cx.getImageData(0, 0, cv.width, cv.height).data;
+    const rs = [], gs = [], bs = [];
+    for (let i = 0; i < si.count; i += 3) {
+      let w = 0;
+      for (let k = 0; k < 4; k++) if (handIdx.has(si.getComponent(i, k))) w += sw.getComponent(i, k);
+      if (w < 0.95) continue;
+      const x = Math.floor((uv.getX(i) % 1) * cv.width), y = Math.floor((uv.getY(i) % 1) * cv.height);
+      const o = (Math.min(cv.height - 1, Math.max(0, y)) * cv.width + Math.min(cv.width - 1, Math.max(0, x))) * 4;
+      rs.push(data[o]); gs.push(data[o + 1]); bs.push(data[o + 2]);
+    }
+    const med = (a) => a.sort((p, q) => p - q)[a.length >> 1] / 255;
+    if (rs.length > 10) col.setRGB(med(rs), med(gs), med(bs)).convertSRGBToLinear();
+  } catch (e) { /* keep the default */ }
+  return (rb.skin = col);
+}
+
+function pantsDownMaterial(THREE, rb, model, mesh) {
+  // height of the whole person in the mesh's own units (all parts share the space)
+  const box = new THREE.Box3();
+  model.traverse(o => { if (o.isMesh) { o.geometry.computeBoundingBox(); box.union(o.geometry.boundingBox); } });
+  const U = { uSkin: { value: rbSkin(THREE, rb, mesh) }, uH: { value: box.max.y - box.min.y }, uY0: { value: box.min.y } };
+  const m = mesh.material.clone();
+  m.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, U);
+    shader.vertexShader = 'varying vec3 vBindPos;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>', '#include <begin_vertex>\n vBindPos = position;');
+    shader.fragmentShader = 'varying vec3 vBindPos;\nuniform vec3 uSkin;\nuniform float uH, uY0;\n' + shader.fragmentShader
+      .replace('#include <map_fragment>', `#include <map_fragment>
+        {
+          float h = (vBindPos.y - uY0) / uH;   // 0 = feet, 1 = top of the head
+          float ax = abs(vBindPos.x) / uH;
+          if (ax < 0.19) {                     // the legs (not the hands hanging beside them)
+            if (h > 0.44 && h < 0.56) {        // striped boxers
+              diffuseColor.rgb = mod(floor(vBindPos.x / uH * 72.0), 2.0) < 1.0 ? vec3(0.85, 0.88, 0.95) : vec3(0.25, 0.42, 0.85);
+            } else if (h > 0.105 && h <= 0.44) { // bare legs
+              float lum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+              diffuseColor.rgb = uSkin * (0.9 + 0.2 * clamp(lum * 2.0, 0.0, 1.0));
+            } else if (h > 0.05 && h <= 0.105) { // trousers bunched up round the ankles
+              diffuseColor.rgb *= 0.75;
+            }
+          }
+        }`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        { float h = (vBindPos.y - uY0) / uH; if (abs(vBindPos.x) / uH < 0.19 && h > 0.105 && h < 0.56) normal = normalize(mix(normal, nonPerturbedNormal, 0.85)); }`);
+  };
+  m.customProgramCacheKey = () => 'rb-pants-down';
+  return m;
+}
+
 // pick a Rocketbox person for a civilian spec (once some have loaded)
-function pickRb(sex) {
+function pickRb(sex, adultOnly) {
   const names = Object.keys(RB);
   if (!names.length) return null;
   const adults = names.filter(n => RB[n].sex === sex && !RB[n].child);
   const kids = names.filter(n => RB[n].child);
-  const pool = kids.length && Math.random() < 0.12 ? kids : adults.length ? adults : names;
+  const pool = !adultOnly && kids.length && Math.random() < 0.12 ? kids : adults.length ? adults : names;
   return pool[Math.floor(Math.random() * pool.length)];
 }
