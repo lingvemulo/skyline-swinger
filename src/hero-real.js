@@ -10,6 +10,7 @@
 
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OUTFITS, SUIT_COLOURS } from './hero.js';
+import { solidify } from './people.js';
 import { makeShell, makeSneakers } from './hero-wear.js';
 import { metalEnvTex } from './surfaces.js';
 
@@ -44,6 +45,7 @@ export function loadRealHero(THREE, rig) {
       if (!o.isMesh) return;
       o.castShadow = true;
       o.frustumCulled = false; // skinned bounds don't follow the animation
+      solidify(o);
       const n = (o.material && o.material.name) || '';
       if (/Superhero/i.test(n)) bodyMesh = o;
       else if (/Eye/i.test(n)) eyeMeshes.push(o);
@@ -57,7 +59,7 @@ export function loadRealHero(THREE, rig) {
       const head = model.getObjectByName('Head');
       model.updateMatrixWorld(true);
       const hairs = [];
-      hairDoc.scene.traverse(o => { if (o.isMesh) hairs.push(o); });
+      hairDoc.scene.traverse(o => { if (o.isMesh) { solidify(o); hairs.push(o); } });
       for (const h of hairs) {
         h.castShadow = true;
         model.add(h);

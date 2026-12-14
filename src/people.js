@@ -12,6 +12,14 @@
 
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { DoubleSide } from 'three';
+
+// people meshes are open shells (necks, sleeves, trouser legs): draw both sides
+// so looking up from below shows the inside of the body instead of seeing through it
+export function solidify(o) {
+  const ms = Array.isArray(o.material) ? o.material : [o.material];
+  for (const m of ms) if (m) m.side = DoubleSide;
+}
 
 let A = null; // loaded assets
 let loading = null;
@@ -26,7 +34,7 @@ export function loadPeople(THREE) {
     loader.loadAsync('/models/hero.glb'), loader.loadAsync('/models/person-female.glb'), loader.loadAsync('/models/hero-anims.glb'),
     opt('/models/hero-hair.glb'), opt('/models/hair-buzzed.glb'), opt('/models/hair-long.glb'), opt('/models/hair-beard.glb'),
   ]).then(([male, female, anims, parted, buzzed, long, beard]) => {
-    const meshOf = (g) => { let m = null; if (g) g.scene.traverse(o => { if (o.isMesh && !m) m = o; }); return m; };
+    const meshOf = (g) => { let m = null; if (g) g.scene.traverse(o => { if (o.isMesh) { solidify(o); if (!m) m = o; } }); return m; };
     A = {
       THREE,
       bodies: { male: prepBody(THREE, male.scene), female: prepBody(THREE, female.scene) },
@@ -44,6 +52,7 @@ function prepBody(THREE, scene) {
   const eyes = [];
   scene.traverse(o => {
     if (!o.isMesh) return;
+    solidify(o);
     const n = (o.material && o.material.name) || '';
     if (/Superhero/i.test(n)) body = o;
     else if (/Eye/i.test(n)) eyes.push(o);
@@ -426,6 +435,7 @@ export function loadRocketbox() {
           if (!o.isMesh) return;
           o.castShadow = true;
           o.frustumCulled = false;
+          solidify(o);
           const m = o.material;
           if (m && m.map) m.map.anisotropy = 4;
           if (m && /opacity/i.test(m.name)) { m.alphaTest = 0.5; m.transparent = false; }
@@ -643,6 +653,7 @@ export function loadBeachPeople() {
           if (!o.isMesh) return;
           o.castShadow = true;
           o.frustumCulled = false;
+          solidify(o);
           const m = o.material;
           if (m && m.alphaTest > 0) m.transparent = false;
         });
