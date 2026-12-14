@@ -815,21 +815,6 @@ export default function SkylineSwingerMobile() {
       return { x: pad.position.x, y: top, z: pad.position.z, half };
     })();
 
-    // Distant hazy skyline ring — sits just inside the fog's far distance so it
-    // reads as a soft, atmospheric silhouette rather than a hard-edged cutout,
-    // giving the city a sense of scale beyond the playable area.
-    const distantSkylineMat = new THREE.MeshBasicMaterial({ color: 0x9fc4dd, fog: true });
-    for (let i = 0; i < 44; i++) {
-      const angle = (i / 44) * Math.PI * 2 + Math.random() * 0.05;
-      const h = 20 + Math.random() * 75;
-      const w = 10 + Math.random() * 16;
-      const radius = 300 + Math.random() * 25;
-      const bx = Math.cos(angle) * radius, bz = Math.sin(angle) * radius;
-      const distB = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), distantSkylineMat);
-      distB.position.set(bx, h / 2, bz);
-      scene.add(distB);
-    }
-
     // Populate clouds now that CITY_SIZE is known
     for (let i = 0; i < 14; i++) {
       const s = new THREE.Sprite(cloudMat);
