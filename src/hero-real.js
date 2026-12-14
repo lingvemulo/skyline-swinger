@@ -302,6 +302,8 @@ export function loadRealHero(THREE, rig) {
     api.applyOutfit = applyOutfit;
     api.setDirt = (v) => { U.uDirt.value = v; };
     api.setWet = (v) => { U.uWet.value = v; };
+    // the colours of what he's wearing (for the clothes hung over the shower rail)
+    api.clothesColours = () => U.uMode.value === 1 ? [U.uMain.value.clone(), U.uSecond.value.clone()] : [U.uTop.value.clone(), U.uLegs.value.clone()];
     // one-off moves on top of the movement (punch, land, hit)
     api.oneShot = (name, dur) => {
       const act = actions[name];

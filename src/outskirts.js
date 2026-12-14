@@ -498,7 +498,7 @@ export function createOutskirts(THREE, scene, opts) {
     const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2, 2); t.colorSpace = THREE.SRGBColorSpace;
     return t;
   })();
-  const W = 2.4, H = 2.5, CUR_H = 1.75; // cubicle width/depth, wall height, curtain height (up to his shoulders: his head shows over the top)
+  const W = 2.4, H = 2.5, CUR_H = 2.05; // cubicle width/depth, wall height, curtain height (he's hidden behind it while he showers)
   // curtain: a wavy pleated sheet; "open" squashes it to the left side
   const curtainGeo = (() => {
     const geo = new THREE.PlaneGeometry(W, CUR_H, 24, 1);
@@ -564,11 +564,38 @@ export function createOutskirts(THREE, scene, opts) {
     const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.7), new THREE.MeshStandardMaterial({ map: new THREE.CanvasTexture(c), side: THREE.DoubleSide }));
     sign.position.set(0, H + 0.4, -W / 2); grp.add(sign);
     mapShapes.push({ x, z, w: W, d: W, color: '#9fd8e8' });
+    // his clothes, thrown over the curtain rail while he showers: a top and trousers
+    // folded over the rail, hanging down both sides
+    const clothes = new THREE.Group();
+    const topMat = new THREE.MeshStandardMaterial({ roughness: 0.7 }), legMat = new THREE.MeshStandardMaterial({ roughness: 0.7 });
+    for (const [mat, cx, w, len] of [[topMat, -0.45, 0.62, 0.55], [legMat, 0.4, 0.42, 0.75]]) {
+      for (const side of [-1, 1]) {
+        const flap = new THREE.Mesh(new THREE.BoxGeometry(w, side < 0 ? len * 0.7 : len, 0.04), mat);
+        flap.position.set(cx, -(side < 0 ? len * 0.7 : len) / 2 + 0.02, side * 0.05);
+        flap.rotation.x = side * 0.12;
+        flap.castShadow = true;
+        clothes.add(flap);
+      }
+      const fold = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, w, 10), mat);
+      fold.rotation.z = Math.PI / 2; fold.position.set(cx, 0.03, 0);
+      clothes.add(fold);
+    }
+    clothes.position.set(0, CUR_H + 0.25, W / 2);
+    clothes.visible = false;
+    grp.add(clothes);
     let curtainF = 0; // 0 open .. 1 shut
     showers.push({
       x, z, headY: 3.2, waterX: x + 0.5, waterZ: z - 0.15, frontZ: z + W / 2,
       setCurtain(f) { curtainF = Math.max(0, Math.min(1, f)); curtain.scale.x = 0.12 + 0.88 * curtainF; },
       setWater(on) { water.visible = on; },
+      // drop = 0 hanging on the rail .. 1 just thrown (higher up)
+      setClothes(cols, drop = 0) {
+        clothes.visible = !!cols;
+        if (!cols) return;
+        topMat.color.copy(cols[0]); legMat.color.copy(cols[1]);
+        clothes.position.y = CUR_H + 0.25 + drop * 0.8;
+        clothes.rotation.z = drop * 0.6;
+      },
       tick(dt) { if (water.visible) water.material.map.offset.y += dt * 2.5; },
     });
     showers[showers.length - 1].setCurtain(0);

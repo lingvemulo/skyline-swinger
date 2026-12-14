@@ -2706,6 +2706,19 @@ export default function SkylineSwingerMobile() {
       // curtain: shut over 0.6 s, open again at the end
       sh.setCurtain(t < 0.6 ? t / 0.6 : t > SHOWER_T - 0.6 ? (SHOWER_T - t) / 0.6 : 1);
       const running = t > 0.5 && t < SHOWER_T - 0.7;
+      // behind the shut curtain he takes his clothes off and throws them over the
+      // rail (nothing of him is shown), and puts them back on before it opens
+      const undressed = t > 0.6 && t < SHOWER_T - 0.7;
+      hero.visible = !undressed;
+      if (undressed && !S.clothes) {
+        S.clothes = realHero.clothesColours ? realHero.clothesColours() : null;
+        if (S.clothes) playNoise({ duration: 0.25, gain: 0.08, filterFreq: 900 }); // whoosh
+      }
+      if (S.clothes) {
+        const since = t - 0.6, left = SHOWER_T - 0.7 - t;
+        if (left <= 0) { sh.setClothes(null); S.clothes = null; }
+        else sh.setClothes(S.clothes, since < 0.3 ? 1 - since / 0.3 : left < 0.3 ? 1 - left / 0.3 : 0);
+      }
       sh.setWater(running);
       if (running) {
         wet = 1;
@@ -2743,6 +2756,8 @@ export default function SkylineSwingerMobile() {
         hero.position.set(sh.x, 1.5, sh.frontZ + 0.9);
         sh.setCurtain(0);
         sh.setWater(false);
+        sh.setClothes(null);
+        hero.visible = true;
         spawnBurst(hero.position.clone(), 0xffffff, 12, { speed: 3, life: 0.6, size: 0.3, gravity: 2 });
         showering = null;
         showerCd = 2;
