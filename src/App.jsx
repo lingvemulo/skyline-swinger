@@ -3048,7 +3048,9 @@ export default function SkylineSwingerMobile() {
     function updateDodge(dt, t) {
       if (flipT > 0) {
         flipT = Math.max(0, flipT - dt);
-        heroRig.flip.rotation.x = -(1 - flipT / 0.55) * Math.PI * 2;
+        // a full turn ends back at upright: store 0, not -2π (easing from -2π
+        // back to 0 spun him round a second time, upside down halfway)
+        heroRig.flip.rotation.x = flipT > 0 ? -(1 - flipT / 0.55) * Math.PI * 2 : 0;
       } else if (!wallRun) {
         // ease back upright (after a wall run) instead of snapping
         const k = Math.min(1, dt * 10);
@@ -3197,6 +3199,7 @@ export default function SkylineSwingerMobile() {
       if (streetBlocked(x, z, 0.5, true)) { x = car.position.x - Math.cos(h) * 2.2; z = car.position.z + Math.sin(h) * 2.2; }
       hero.position.set(x, 1.5, z);
       heroVelocity.set(0, 0, 0);
+      hero.rotation.set(0, h, 0); // always step out the right way up
       hero.visible = true;
       driving = null;
       doorCooldown = Math.max(doorCooldown, 1);
@@ -3228,7 +3231,10 @@ export default function SkylineSwingerMobile() {
       const d = car.userData;
       if (driving.phase === 'pull') {
         driving.t -= dt;
-        hero.lookAt(car.position.x, hero.position.y, car.position.z);
+        // face the car by turning only (lookAt can store a backwards facing as
+        // "flipped over on two axes", and the running code then only un-flips
+        // one of them: Carl ran upside down after getting out of the car)
+        hero.rotation.set(0, Math.atan2(car.position.x - hero.position.x, car.position.z - hero.position.z), 0);
         if (driving.t <= 0) {
           driving.phase = 'drive';
           hero.visible = false;
@@ -3622,7 +3628,7 @@ export default function SkylineSwingerMobile() {
     if (import.meta.env.DEV || location.search.includes('debug')) {
       // test hook for driving the game from a desktop browser (add ?debug to the URL)
       window.__ss = {
-        hero, enterables, interiors, joystick, bosses, bossRoof, story, cars, pedestrians, buildings, roofParts, realHero, camera, dodge: () => doDodge(),
+        hero, heroRig, enterables, interiors, joystick, bosses, bossRoof, story, cars, pedestrians, buildings, roofParts, realHero, camera, dodge: () => doDodge(),
         punch: () => { fightRequested = true; },
         use: () => { useRequested = true; },
         get indoorBots() { return indoorBots; }, get indoorOrbs() { return indoorOrbs; }, nami, get indoorMeds() { return indoorMeds; }, enemies,
