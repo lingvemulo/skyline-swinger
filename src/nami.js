@@ -19,7 +19,7 @@ const CALLS = [
   ['Guess what? I got us ice creams! 🍦', 'Hurry to the beach before they melt! 💕'],
   ["I saw you on the news! You're so brave! 🦸", 'Come and visit me at the beach! 💕'],
 ];
-const CHATTER = ['This is so fun! 😄', 'You\'re the best hero in the whole city! 💕', 'Where are we going next?', 'I love this city! 🏙️', 'Hehe, wait for me! 💕'];
+const CHATTER = ['This is so fun! 😄', 'You\'re the best hero in the whole city! 💕', 'Where are we going next?', 'I love this city! 🏙️'];
 const CHEERS = ['YAY! You did it! 🎉', 'Woohoo! Go go go! 💕', 'That was AMAZING! ⭐', 'Nobody beats my hero! 💪'];
 
 export function createNami(THREE, scene, api) {
@@ -261,7 +261,6 @@ export function createNami(THREE, scene, api) {
     if (Math.hypot(hero.position.x - pos.x, hero.position.z - pos.z) > 12) canJoin = true;
     g.visible = !hidden && (mode === 'follow' || Math.hypot(hero.position.x - pos.x, hero.position.z - pos.z) < 220);
     if (!g.visible) {
-      if (mode === 'follow' && st.inside) farT = 99; // pop back in beside you when you come out
       return;
     }
 
@@ -292,14 +291,18 @@ export function createNami(THREE, scene, api) {
       }
     } else {
       // ----- following -----
-      if (st.driving) farT += dt;
       const target = behindHero(2.6);
-      if (flat > 40) farT += dt; else farT = Math.max(0, farT - dt * 2);
-      // too far behind (you swung off, drove, went inside): catch up out of sight
-      if (farT > 2.5 && heroOnStreet && !st.driving && st.onGround) {
-        pos.copy(behindHero(3.5));
+      // left far behind (you swung or drove off): she doesn't chase you
+      // across the city, she goes back to the beach (Max found the
+      // catching-up creepy). Walk back up to her there to hang out again.
+      if (flat > 45) farT += dt; else farT = Math.max(0, farT - dt * 2);
+      if (farT > 3) {
         farT = 0;
-        if (Math.random() < 0.5) say(pick(['Phew! I caught up! 😅', 'Found you! 💕', "You're so fast! Wait for me! 😄"]), 2.6);
+        goHome(true);
+        api.showMsg('Nami went back to the beach 🏖️💕', 2600);
+        person.play('Idle_Loop');
+        person.update(dt);
+        return;
       } else if (!st.driving) {
         const tx = target.x - pos.x, tz = target.z - pos.z, d = Math.hypot(tx, tz);
         if (d > 0.6) {
