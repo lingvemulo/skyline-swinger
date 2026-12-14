@@ -55,6 +55,7 @@ export default function SkylineSwingerMobile() {
   const zipRef = useRef(null);
   const carRef = useRef(null); // { toggle() } get in / out of a car
   const [carUi, setCarUi] = useState(null); // 'near' | 'drive' | null
+  const [kissUi, setKissUi] = useState(false); // Nami is right next to Carl
   const zoomRef = useRef(null); // { by(f), scope() } from the game loop
   const [scopeZoom, setScopeZoom] = useState(0); // 0 = binoculars off, else the magnification shown
   const fightBtnRef = useRef(null);
@@ -1113,6 +1114,56 @@ export default function SkylineSwingerMobile() {
         }
         const near = !insideBuilding && p.grp.position.distanceToSquared(hero.position) < REAL_NEAR * REAL_NEAR;
         realLOD(p, dt, near, dist > 0.3 ? 'Walk_Loop' : 'Idle_Loop', p.speed / 1.3);
+      }
+    }
+
+    // ---------- Nobody walks through anybody ----------
+    // Every frame, any two people standing in each other get pushed apart
+    // (sideways only). Carl is heavier, so he nudges people out of his way
+    // more than they nudge him; people sitting down don't budge at all.
+    const BODY_R = 0.45;
+    const _bodies = [];
+    function separateBodies(namiObj, kissing) {
+      _bodies.length = 0;
+      const heroFree = !driving && !zip && !wallRun;
+      if (heroFree) _bodies.push({ pos: hero.position, feet: hero.position.y - 1.5, inv: 0.35, hero: true });
+      if (insideBuilding) {
+        const o = insideBuilding.group.position;
+        for (const p of indoorPeople) {
+          if (p.grp.parent !== insideBuilding.group) continue;
+          // their positions are local to the building: offset (no rotation) to world
+          _bodies.push({ pos: p.grp.position, off: o, feet: p.grp.position.y + o.y, inv: p.mode === 'walk' ? 1 : 0 });
+        }
+      } else {
+        for (const p of pedestrians) {
+          if (Math.abs(p.grp.position.x - hero.position.x) > 120 || Math.abs(p.grp.position.z - hero.position.z) > 120) continue;
+          _bodies.push({ pos: p.grp.position, feet: p.grp.position.y, inv: 1 });
+        }
+        for (const g of outskirts.bodies()) _bodies.push({ pos: g.position, feet: g.position.y, inv: 1 });
+        const ng = namiObj && namiObj.person && namiObj.person.group;
+        if (ng && ng.visible) _bodies.push({ pos: ng.position, feet: 0, inv: 1, nami: true });
+      }
+      const n = _bodies.length, min = BODY_R * 2;
+      for (let i = 0; i < n; i++) {
+        const a = _bodies[i];
+        const ax = a.pos.x + (a.off ? a.off.x : 0), az = a.pos.z + (a.off ? a.off.z : 0);
+        for (let j = i + 1; j < n; j++) {
+          const b = _bodies[j];
+          if (a.inv + b.inv === 0) continue;
+          if (kissing && ((a.hero && b.nami) || (a.nami && b.hero))) continue;
+          let dx = b.pos.x + (b.off ? b.off.x : 0) - ax;
+          if (dx > min || dx < -min) continue;
+          let dz = b.pos.z + (b.off ? b.off.z : 0) - az;
+          if (dz > min || dz < -min) continue;
+          if (Math.abs(a.feet - b.feet) > 1.6) continue; // one of them is up on a roof / jumping over
+          let d = Math.hypot(dx, dz);
+          if (d >= min) continue;
+          if (d < 1e-4) { dx = Math.random() - 0.5; dz = Math.random() - 0.5; d = Math.hypot(dx, dz); }
+          const push = (min - d) / (a.inv + b.inv);
+          dx /= d; dz /= d;
+          a.pos.x -= dx * push * a.inv; a.pos.z -= dz * push * a.inv;
+          b.pos.x += dx * push * b.inv; b.pos.z += dz * push * b.inv;
+        }
       }
     }
 
@@ -3011,6 +3062,8 @@ export default function SkylineSwingerMobile() {
       }),
     });
     namiRef.current = nami;
+    hero.rotation.order = 'YXZ'; // lean forward (x) after turning (y); same as before while x = 0
+    let kissUiLast = false;
     // danger-sense "tingle" lines around the hero's head
     const senseGroup = new THREE.Group();
     {
@@ -3368,7 +3421,11 @@ export default function SkylineSwingerMobile() {
           performAttack();
         }
       }
-      if (driving) updateDriving(dt, t); else updateHero(dt, t);
+      if (driving) updateDriving(dt, t);
+      else if (nami.kissing) { heroVelocity.set(0, 0, 0); isSwinging = false; } // Carl stands still for the kiss
+      else updateHero(dt, t);
+      const kissable = nami.canKiss();
+      if (kissable !== kissUiLast) { kissUiLast = kissable; setKissUi(kissable); }
       updateFocus(dt, t);
       realHero.update(dt, driving ? { mode: 'idle', speed: 0, anchor: null } : { ...heroAnimState(), breath: focus.ring });
       if (!driving) updateBuildingEntry(dt);
@@ -3386,6 +3443,7 @@ export default function SkylineSwingerMobile() {
       updatePedestrians(dt, t);
       outskirts.update(dt, t, hero.position);
       nami.update(dt, t);
+      separateBodies(nami, nami.kissing);
       updateWaterSplash(dt);
       // the sun (and its shadow box) follows the hero so shadows work out of town too
       sun.position.set(hero.position.x + 80, 140, hero.position.z + 60);
@@ -3548,6 +3606,7 @@ export default function SkylineSwingerMobile() {
       if (k === 'r') startZip();
       if (k === 'b') setScope(!scope);
       if (k === 'g' || k === 'enter') toggleCar();
+      if (k === 'k') nami.kiss();
       if (k === 'c') focus.press(true);
       if (k === '1') focus.spend('swing');
       if (k === '2') focus.spend('shield');
@@ -3911,6 +3970,21 @@ export default function SkylineSwingerMobile() {
           </div>
 
           {/* CAR button: get in (near a car) / get out */}
+          {kissUi && !carUi && (
+            <div data-ui
+              onPointerDown={(e) => { e.stopPropagation(); namiRef.current && namiRef.current.kiss(); }}
+              onContextMenu={(e) => e.preventDefault()}
+              style={{
+                position: 'absolute', right: 128, bottom: 190, width: 64, height: 64, borderRadius: '50%',
+                background: 'rgba(255,111,145,0.7)', border: '2px solid rgba(255,255,255,0.85)', color: '#fff',
+                display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+                fontSize: 11, fontWeight: 'bold', lineHeight: 1.1, userSelect: 'none', WebkitUserSelect: 'none',
+                WebkitTouchCallout: 'none', cursor: 'pointer', touchAction: 'none', textShadow: '0 1px 2px #000', zIndex: 5
+              }}>
+              <span style={{ fontSize: 22 }}>💋</span>
+              KISS{isTouch ? '' : ' (K)'}
+            </div>
+          )}
           {carUi && (
             <div data-ui
               onPointerDown={(e) => { e.stopPropagation(); carRef.current && carRef.current.toggle(); }}

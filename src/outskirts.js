@@ -536,5 +536,7 @@ export function createOutskirts(THREE, scene, opts) {
   function inWater(x, z) { return z < SHORE_Z && !(Math.abs(x - PIER_X) < 3.5 && z > PIER_Z1); }
   function update(dt, t, heroPos) { for (const f of animated) f(dt, t, heroPos); }
 
-  return { carBlocked, clampHero, inWater, mapShapes, parkedSpots, update, SHORE_Z, PIER_X, PIER_Y };
+  // people on the sand (not the swimmers), for keeping bodies apart (App.jsx separateBodies)
+  const bodies = () => beachPeople.filter(b => b.mode !== 'swim' && b.p.group.visible).map(b => b.p.group);
+  return { carBlocked, clampHero, inWater, mapShapes, parkedSpots, update, bodies, SHORE_Z, PIER_X, PIER_Y };
 }

@@ -30,6 +30,8 @@ export function createNami(THREE, scene, api) {
   let callT = -45;             // first call ~45 s into the game
   let chat = null;             // { lines, i, t }
   let chatterT = 0, cheerT = 0, waveT = 0, farT = 0, heartT = 0;
+  let kiss = null;              // { t, lean } while Carl and Nami kiss
+  let kissCd = 0;
   let canJoin = true;          // false just after she said bye, until you've walked away from her
   const pos = new THREE.Vector3(HOME.x, 0, HOME.z);
 
@@ -76,6 +78,7 @@ export function createNami(THREE, scene, api) {
     person = api.makeRealPerson(LOOK);
     if (!person) return;
     person.group.position.copy(pos);
+    person.group.rotation.order = 'YXZ'; // so leaning forward (x) happens after turning (y)
     person.group.rotation.y = 0; // facing the city
     scene.add(person.group);
   }
@@ -113,8 +116,51 @@ export function createNami(THREE, scene, api) {
     return _behind;
   }
 
+  // ----- kiss: face each other, lean in, mwah + hearts, lean back -----
+  const KISS_T = 2.3, KISS_GAP = 0.85, KISS_LEAN = 0.14;
+  function canKissNow(st) {
+    if (mode !== 'follow' || kiss || kissCd > 0 || !person || !person.group.visible) return false;
+    if (st.driving || !st.onGround || hero.position.y > 3.5) return false;
+    return Math.hypot(hero.position.x - pos.x, hero.position.z - pos.z) < 3.2;
+  }
+  function startKiss() {
+    if (!canKissNow(api.heroState())) return false;
+    kiss = { t: 0, mwah: false };
+    // Carl turns to her, she steps up close
+    const ang = Math.atan2(pos.x - hero.position.x, pos.z - hero.position.z);
+    hero.rotation.set(0, ang, 0);
+    pos.set(hero.position.x + Math.sin(ang) * KISS_GAP, 0, hero.position.z + Math.cos(ang) * KISS_GAP);
+    person.group.rotation.y = ang + Math.PI;
+    say('😊💕', 2);
+    return true;
+  }
+  function updateKiss(dt) {
+    kiss.t += dt;
+    const k = kiss.t;
+    const lean = k < 0.25 ? 0 : k < 0.65 ? (k - 0.25) / 0.4 : k < 1.65 ? 1 : k < 2.05 ? 1 - (k - 1.65) / 0.4 : 0;
+    const e = lean * lean * (3 - 2 * lean);
+    hero.rotation.x = e * KISS_LEAN;
+    person.group.rotation.x = e * KISS_LEAN;
+    if (!kiss.mwah && k > 0.7) {
+      kiss.mwah = true;
+      api.playTone({ freq: 1400, freqEnd: 700, duration: 0.12, type: 'sine', gain: 0.12 });
+      api.playTone({ freq: 880, freqEnd: 1320, duration: 0.3, type: 'triangle', gain: 0.08, delay: 0.25 });
+      for (let i = 0; i < 7; i++) setTimeout(puffHeart, i * 110);
+    }
+    if (k >= KISS_T) {
+      hero.rotation.x = 0;
+      person.group.rotation.x = 0;
+      kiss = null;
+      kissCd = 2;
+      say(pick(['Hehe! 😊💕', "You're the best! 💕", 'Love you, hero! 💕', '*blushes* 😊']), 2.6);
+    }
+  }
+
   function update(dt, t) {
     ensurePerson();
+    kissCd = Math.max(0, kissCd - dt);
+    // other people may have bumped her (App.jsx separateBodies): carry on from there
+    if (person && mode === 'follow' && !kiss) { pos.x = person.group.position.x; pos.z = person.group.position.z; }
     const st = api.heroState();
     const hidden = st.inside || st.story || st.cutscene;
 
@@ -173,6 +219,16 @@ export function createNami(THREE, scene, api) {
     waveT = Math.max(0, waveT - dt);
     cheerT = Math.max(0, cheerT - dt);
 
+    if (kiss) {
+      if (hidden) { hero.rotation.x = 0; g.rotation.x = 0; kiss = null; }
+      else {
+        updateKiss(dt);
+        g.position.copy(pos);
+        person.play('Idle_Loop');
+        person.update(dt);
+        return;
+      }
+    }
     if (mode === 'home') {
       // waves when you come close, comes along when you walk right up to her
       if (flat < 25) {
@@ -220,6 +276,9 @@ export function createNami(THREE, scene, api) {
   return {
     update,
     get following() { return mode === 'follow'; },
+    get kissing() { return !!kiss; },
+    canKiss() { return canKissNow(api.heroState()); },
+    kiss: startKiss,
     get person() { return person; },
     get markers() { return mode === 'home' ? [{ x: HOME.x, z: HOME.z, icon: '💕' }] : []; },
     answer() {
