@@ -9,6 +9,7 @@ import { createBosses, ARENA } from './bosses.js';
 import { mountChat } from './chat/chat-ui.js';
 import { createStory, MISSIONS, normalizeProgress } from './story.js';
 import { createNami } from './nami.js';
+import { footprintTexture } from './mud.js';
 import { loadCarModels, dressCar, randomCarKind } from './cars.js';
 import { createOutskirts } from './outskirts.js';
 import { createFocus, REWARDS, FOCUS_SEGMENTS } from './focus.js';
@@ -2709,45 +2710,151 @@ export default function SkylineSwingerMobile() {
     // make Carl dirty (mud splotches on his suit, legs first). Stand under one
     // of the 🚿 showers on the beach to wash it off (he keeps his suit on).
     let dirt = 0, wet = 0, squelchT = 0, showerT = 0, muddyWarned = false;
+    let showering = null, showerCd = 0;
+    const SHOWER_T = 5.5;
+    function updateShower(dt) {
+      const S = showering, sh = S.sh;
+      S.t += dt;
+      const t = S.t;
+      heroVelocity.set(0, 0, 0);
+      hero.position.x = sh.x; hero.position.z = sh.z - 0.15;
+      // curtain: shut over 0.6 s, open again at the end
+      sh.setCurtain(t < 0.6 ? t / 0.6 : t > SHOWER_T - 0.6 ? (SHOWER_T - t) / 0.6 : 1);
+      const running = t > 0.5 && t < SHOWER_T - 0.7;
+      sh.setWater(running);
+      if (running) {
+        wet = 1;
+        dirt = Math.max(0, dirt - dt * Math.max(0.3, S.startDirt / 3));
+        // turning round under the water, washing his hair (well, mask)
+        hero.rotation.y = Math.sin(t * 2.2) * 0.7;
+        showerT -= dt;
+        if (showerT <= 0) { showerT = 0.22; playNoise({ duration: 0.3, gain: 0.07, filterFreq: 4200 }); }
+        // soap bubbles round his head, steam rising out of the top
+        if (Math.random() < dt * 9) spawnBurst(hero.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.7, 0.9, (Math.random() - 0.5) * 0.5)),
+          0xffffff, 1, { speed: 0.6, life: 0.9, size: 0.22, gravity: 1 });
+        if (Math.random() < dt * 5) spawnBurst(new THREE.Vector3(sh.x + (Math.random() - 0.5) * 1.6, 2.7, sh.z + (Math.random() - 0.5) * 1.6),
+          0xe8eef2, 1, { speed: 0.3, life: 1.6, size: 0.9, gravity: 1.5 });
+        // humming a little tune
+        S.hum -= dt;
+        if (S.hum <= 0) {
+          S.hum = 0.55;
+          const notes = [523, 587, 659, 523, 659, 698, 784];
+          playTone({ freq: notes[Math.floor(t / 0.55) % notes.length], duration: 0.4, type: 'sine', gain: 0.045 });
+        }
+      } else {
+        hero.rotation.y += (0 - hero.rotation.y) * Math.min(1, dt * 8);
+      }
+      if (!S.done && t > SHOWER_T - 0.6) {
+        S.done = true;
+        dirt = 0;
+        muddyWarned = false;
+        showMsg('Squeaky clean! ✨🧼', 1800);
+        playTone({ freq: 880, freqEnd: 1760, duration: 0.25, type: 'triangle', gain: 0.1 });
+        nami.remark('clean');
+      }
+      if (t >= SHOWER_T) {
+        // step out through the open curtain
+        hero.rotation.set(0, 0, 0);
+        hero.position.set(sh.x, 1.5, sh.frontZ + 0.9);
+        sh.setCurtain(0);
+        sh.setWater(false);
+        spawnBurst(hero.position.clone(), 0xffffff, 12, { speed: 3, life: 0.6, size: 0.3, gravity: 2 });
+        showering = null;
+        showerCd = 2;
+      }
+    }
     function addDirt(v) { dirt = Math.min(1, dirt + v); }
+    // muddy footprints: left in the mud and for a few steps after (muddy boots), fading away
+    const prints = [], printGeo = new THREE.PlaneGeometry(0.32, 0.62);
+    let printFoot = 1, printDist = 0, muddyFeet = 0;
+    const lastPrintPos = new THREE.Vector3();
+    function leavePrint(strength) {
+      let pr = prints.length >= 80 ? prints.shift() : null;
+      if (pr) scene.remove(pr.m);
+      const mat = new THREE.MeshStandardMaterial({ map: footprintTexture(THREE), transparent: true, depthWrite: false, roughness: 0.5,
+        polygonOffset: true, polygonOffsetFactor: -4 });
+      const m = new THREE.Mesh(printGeo, mat);
+      const yawH = hero.rotation.y, side = printFoot * 0.2;
+      printFoot = -printFoot;
+      m.rotation.set(-Math.PI / 2, yawH + Math.PI, 0, 'YXZ'); // flat on the ground, toes pointing the way he walks
+      m.position.set(hero.position.x + Math.cos(yawH) * side, 0.04, hero.position.z - Math.sin(yawH) * side);
+      m.renderOrder = 2;
+      scene.add(m);
+      prints.push({ m, a: strength, t: 0 });
+      mat.opacity = strength;
+    }
+    // ripples in the muddy water
+    const ripples = [], rippleGeo = new THREE.RingGeometry(0.85, 1, 32);
+    function ripple(x, z) {
+      const m = new THREE.Mesh(rippleGeo, new THREE.MeshBasicMaterial({ color: 0xc9b89a, transparent: true, opacity: 0.5, depthWrite: false }));
+      m.rotation.x = -Math.PI / 2;
+      m.position.set(x, 0.05, z);
+      m.scale.setScalar(0.2);
+      scene.add(m);
+      ripples.push({ m, t: 0 });
+    }
+    function updatePrints(dt, inMud) {
+      const out = !insideBuilding && !driving;
+      const moving = Math.hypot(heroVelocity.x, heroVelocity.z) > 1;
+      if (inMud) muddyFeet = 1;
+      if (out && onGround && hero.position.y < 2.5 && moving && (inMud || muddyFeet > 0.08)) {
+        printDist += hero.position.distanceTo(lastPrintPos);
+        if (printDist > 1.05) {
+          printDist = 0;
+          leavePrint(inMud ? 0.75 : 0.85 * muddyFeet);
+          if (!inMud) muddyFeet *= 0.72; // fainter with every step
+        }
+      }
+      lastPrintPos.copy(hero.position);
+      for (let i = prints.length - 1; i >= 0; i--) {
+        const p = prints[i];
+        p.t += dt;
+        if (p.t > 20) {
+          p.m.material.opacity = p.a * Math.max(0, 1 - (p.t - 20) / 10);
+          if (p.t > 30) { scene.remove(p.m); p.m.material.dispose(); prints.splice(i, 1); }
+        }
+      }
+      for (let i = ripples.length - 1; i >= 0; i--) {
+        const r = ripples[i];
+        r.t += dt;
+        r.m.scale.setScalar(0.2 + r.t * 1.6);
+        r.m.material.opacity = 0.5 * Math.max(0, 1 - r.t / 0.9);
+        if (r.t > 0.9) { scene.remove(r.m); r.m.material.dispose(); ripples.splice(i, 1); }
+      }
+    }
     function updateDirt(dt) {
       const out = !insideBuilding && !driving;
-      if (out && onGround && hero.position.y < 2.5 && outskirts.mudAt(hero.position.x, hero.position.z)) {
+      const inMud = out && onGround && hero.position.y < 2.5 && outskirts.mudAt(hero.position.x, hero.position.z);
+      updatePrints(dt, inMud);
+      if (inMud) {
         const moving = Math.hypot(heroVelocity.x, heroVelocity.z) > 1;
         addDirt(dt * (moving ? 0.4 : 0.15));
         squelchT -= dt;
         if (squelchT <= 0) {
           squelchT = moving ? 0.28 : 0.8;
           playNoise({ duration: 0.12, gain: 0.18, filterFreq: 260 });
+          if (outskirts.mudPoolAt(hero.position.x, hero.position.z)) {
+            ripple(hero.position.x, hero.position.z);
+            playNoise({ duration: 0.18, gain: 0.08, filterFreq: 1400 }); // splosh
+          }
           spawnBurst(hero.position.clone().add(new THREE.Vector3(0, -1.3, 0)), 0x4a3420, 5, { speed: 2.5, life: 0.4, size: 0.35, gravity: -18 });
         }
       }
-      const shower = out && onGround ? outskirts.showerAt(hero.position.x, hero.position.z) : null;
-      if (shower) {
-        const before = dirt;
-        dirt = Math.max(0, dirt - dt * 0.4);
-        wet = 1;
-        showerT -= dt;
-        if (showerT <= 0) {
-          showerT = 0.22;
-          playNoise({ duration: 0.3, gain: 0.07, filterFreq: 4200 });
+      // a proper shower: walk into a cubicle and Carl pulls the curtain shut,
+      // washes (suit on; only his head shows over the curtain), then steps out
+      showerCd = Math.max(0, showerCd - dt);
+      if (!showering && showerCd <= 0 && out && onGround) {
+        const sh = outskirts.showerAt(hero.position.x, hero.position.z);
+        if (sh) {
+          showering = { sh, t: 0, startDirt: dirt, hum: 0.8, done: false };
+          hero.position.set(sh.x, 1.5, sh.z - 0.15);
+          hero.rotation.set(0, 0, 0); // facing out through the curtain
+          heroVelocity.set(0, 0, 0);
+          isSwinging = false;
         }
-        // water coming down from the shower head
-        for (let i = 0; i < 2; i++) {
-          spawnBurst(new THREE.Vector3(shower.x + (Math.random() - 0.5) * 0.45, shower.headY - 0.1, shower.z + (Math.random() - 0.5) * 0.45),
-            0x9fdcff, 1, { speed: 0.4, life: 0.35, size: 0.18, gravity: -40 });
-        }
-        if (before > 0.02 && dirt <= 0.02) {
-          dirt = 0;
-          showMsg('Squeaky clean! ✨🧼', 1800);
-          playTone({ freq: 880, freqEnd: 1760, duration: 0.25, type: 'triangle', gain: 0.1 });
-          spawnBurst(hero.position.clone(), 0xffffff, 12, { speed: 3, life: 0.6, size: 0.3, gravity: 2 });
-          muddyWarned = false;
-          nami.remark('clean');
-        }
-      } else {
-        wet = Math.max(0, wet - dt / 6);
       }
+      if (showering) updateShower(dt);
+      else wet = Math.max(0, wet - dt / 6);
       if (dirt > 0.35 && !muddyWarned) {
         muddyWarned = true;
         showMsg("You're all muddy! 😆 Find a 🚿 shower at the beach", 3200);
@@ -3478,9 +3585,9 @@ export default function SkylineSwingerMobile() {
         }
       }
       if (driving) updateDriving(dt, t);
-      else if (nami.kissing) { heroVelocity.set(0, 0, 0); isSwinging = false; } // Carl stands still for the kiss
+      else if (nami.kissing || showering) { heroVelocity.set(0, 0, 0); isSwinging = false; } // Carl stands still for the kiss / shower
       else updateHero(dt, t);
-      const kissable = nami.canKiss();
+      const kissable = nami.canKiss() && !showering;
       if (kissable !== kissUiLast) { kissUiLast = kissable; setKissUi(kissable); }
       updateFocus(dt, t);
       realHero.update(dt, driving ? { mode: 'idle', speed: 0, anchor: null } : { ...heroAnimState(), breath: focus.ring });
@@ -3663,7 +3770,7 @@ export default function SkylineSwingerMobile() {
       if (k === 'r') startZip();
       if (k === 'b') setScope(!scope);
       if (k === 'g' || k === 'enter') toggleCar();
-      if (k === 'k') nami.kiss();
+      if (k === 'k' && !showering) nami.kiss();
       if (k === 'c') focus.press(true);
       if (k === '1') focus.spend('swing');
       if (k === '2') focus.spend('shield');
@@ -3747,7 +3854,7 @@ export default function SkylineSwingerMobile() {
         hero, heroRig, enterables, interiors, joystick, bosses, bossRoof, story, cars, pedestrians, buildings, roofParts, realHero, camera, dodge: () => doDodge(),
         punch: () => { fightRequested = true; },
         use: () => { useRequested = true; },
-        get indoorBots() { return indoorBots; }, get indoorOrbs() { return indoorOrbs; }, nami, get dirt() { return dirt; }, setDirt: (v) => { dirt = v; }, get indoorMeds() { return indoorMeds; }, enemies,
+        get indoorBots() { return indoorBots; }, get indoorOrbs() { return indoorOrbs; }, nami, get dirt() { return dirt; }, setDirt: (v) => { dirt = v; }, get showering() { return showering; }, get indoorMeds() { return indoorMeds; }, enemies,
         heal: () => { playerHealth = 100; setHealth(100); },
         // run the game for `secs` of game time right now (each=fn called every step)
         sim: (secs, each) => {

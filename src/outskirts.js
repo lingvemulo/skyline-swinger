@@ -15,6 +15,8 @@ export const WORLD = { minX: -560, maxX: 560, minZ: -440, maxZ: 620 };
 const SHORE_Z = -360;  // sand ends / sea starts
 const SAND_Z = -262;   // city ground ends at -260
 
+import { makeMudPuddle } from './mud.js';
+
 function rand(a, b) { return a + Math.random() * (b - a); }
 function pick(a) { return a[Math.floor(Math.random() * a.length)]; }
 
@@ -299,27 +301,15 @@ export function createOutskirts(THREE, scene, opts) {
     }
   }
 
-  // muddy puddles (walk through them and Carl gets muddy, see App.jsx)
+  // muddy puddles (walk through them and Carl gets muddy, see App.jsx; drawn in mud.js)
   const muds = [];
-  const mudMat = new THREE.MeshStandardMaterial({ color: 0x4a3420, roughness: 0.35, metalness: 0 });
-  const mudGeo = new THREE.CircleGeometry(1, 24);
-  function mud(x, z, rx, rz) {
-    const m = new THREE.Mesh(mudGeo, mudMat);
-    m.rotation.x = -Math.PI / 2;
-    m.scale.set(rx, rz, 1);
-    m.position.set(x, 0.025, z);
-    m.receiveShadow = true;
-    scene.add(m);
-    // a few darker wet blobs on top so it doesn't look like a flat sticker
-    for (let i = 0; i < 3; i++) {
-      const b = new THREE.Mesh(mudGeo, new THREE.MeshStandardMaterial({ color: 0x35240f, roughness: 0.2 }));
-      b.rotation.x = -Math.PI / 2;
-      b.scale.set(rx * rand(0.2, 0.4), rz * rand(0.2, 0.4), 1);
-      b.position.set(x + rand(-rx, rx) * 0.5, 0.03, z + rand(-rz, rz) * 0.5);
-      scene.add(b);
-    }
-    mapShapes.push({ x, z, w: rx * 2, d: rz * 2, color: '#5a4028' });
-    muds.push({ x, z, rx, rz });
+  let mudSeed = 1;
+  function mud(x, z, rx, rz, prints = 'hoof') {
+    const { mesh, pools } = makeMudPuddle(THREE, { rx, rz, seed: mudSeed++, prints });
+    mesh.position.set(x, 0.03, z);
+    scene.add(mesh);
+    mapShapes.push({ x, z, w: rx * 1.7, d: rz * 1.7, color: '#5a4028' });
+    muds.push({ x, z, rx: rx * 0.85, rz: rz * 0.85, pools: pools.map(p => ({ x: x + p.x, z: z + p.z, r: p.r })) });
   }
   function farm(x, z, opts2) {
     farmhouse(x - 18, z - 4);
@@ -330,9 +320,9 @@ export function createOutskirts(THREE, scene, opts) {
     // pen with animals, and crop fields beside it
     const penX = x + (opts2.penSide || 1) * 40, penZ = z;
     fence(penX, penZ, 34, 26, true);
-    mud(penX - 6, penZ + 4, 4.5, 3);   // the animals' muddy patch
-    mud(penX + 8, penZ - 6, 3, 2.2);
-    mud(x - 4, z + 22, 3.5, 2.5);      // by the farmyard gate
+    mud(penX - 6, penZ + 4, 5, 3.5);    // the animals' muddy patch (hoof prints)
+    mud(penX + 8, penZ - 6, 3.4, 2.6);
+    mud(x - 4, z + 22, 4.5, 3.2, 'tyre'); // by the farmyard gate (tractor ruts)
     keepClear.push({ x: penX, z: penZ, hw: 19, hd: 15 });
     mapShapes.push({ x: penX, z: penZ, w: 34, d: 26, color: '#6e9e48' });
     if (opts2.animal === 'sheep') herd(makeSheep, 8, penX, penZ, 14, 10);
@@ -482,29 +472,109 @@ export function createOutskirts(THREE, scene, opts) {
     towel.position.set(x + 1, 0.03, z + 0.4); towel.rotation.y = rand(-0.3, 0.3); scene.add(towel);
     umbrellaSpots.push({ x, z });
   }
-  // outdoor beach showers (rinse the mud off; Carl keeps his suit on)
+  // beach shower cubicles: tiled walls on three sides, a shower head, and a
+  // curtain across the front that Carl pulls shut while he washes (App.jsx).
+  // He keeps his suit on; the curtain is opaque and only his head shows over it.
   const showers = [];
   const showerMetal = new THREE.MeshStandardMaterial({ color: 0xc9d1d9, roughness: 0.3, metalness: 0.8 });
-  const showerTile = new THREE.MeshStandardMaterial({ color: 0x9fd8e8, roughness: 0.4 });
+  const tileTex = (() => {
+    const c = document.createElement('canvas'); c.width = c.height = 128;
+    const g = c.getContext('2d');
+    g.fillStyle = '#dfe9ee'; g.fillRect(0, 0, 128, 128);
+    g.fillStyle = '#ffffff';
+    for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) g.fillRect(x * 32 + 2, y * 32 + 2, 28, 28);
+    for (let i = 0; i < 3; i++) { g.fillStyle = '#7cc4dd'; g.fillRect(((i * 37) % 4) * 32 + 2, ((i * 3 + 1) % 4) * 32 + 2, 28, 28); }
+    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(3, 3); t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  })();
+  const tileMat = new THREE.MeshStandardMaterial({ map: tileTex, roughness: 0.25 });
+  const floorMat = new THREE.MeshStandardMaterial({ color: 0x9fd8e8, roughness: 0.3 });
+  const curtainTex = (() => {
+    const c = document.createElement('canvas'); c.width = 128; c.height = 128;
+    const g = c.getContext('2d');
+    g.fillStyle = '#2d8fd5'; g.fillRect(0, 0, 128, 128);
+    g.strokeStyle = '#ffffff'; g.lineWidth = 6;
+    for (let y = 16; y < 128; y += 32) { g.beginPath(); for (let x = 0; x <= 128; x += 4) g.lineTo(x, y + Math.sin(x / 10) * 6); g.stroke(); }
+    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2, 2); t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  })();
+  const W = 2.4, H = 2.5, CUR_H = 1.75; // cubicle width/depth, wall height, curtain height (up to his shoulders: his head shows over the top)
+  // curtain: a wavy pleated sheet; "open" squashes it to the left side
+  const curtainGeo = (() => {
+    const geo = new THREE.PlaneGeometry(W, CUR_H, 24, 1);
+    const p = geo.attributes.position;
+    for (let i = 0; i < p.count; i++) p.setZ(i, Math.sin((p.getX(i) + W / 2) * 9) * 0.06);
+    geo.translate(W / 2, 0, 0); // hinge at the left edge
+    geo.computeVertexNormals();
+    return geo;
+  })();
+  const showerWaterTex = (() => {
+    const c = document.createElement('canvas'); c.width = 64; c.height = 128;
+    const g = c.getContext('2d');
+    g.clearRect(0, 0, 64, 128);
+    for (let i = 0; i < 40; i++) {
+      g.strokeStyle = `rgba(210,240,255,${0.25 + Math.random() * 0.5})`; g.lineWidth = 1 + Math.random() * 1.5;
+      const x = Math.random() * 64, y = Math.random() * 128, l = 10 + Math.random() * 30;
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x, y + l); g.stroke();
+    }
+    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    return t;
+  })();
   function beachShower(x, z) {
-    const pad = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.1, 2.4), showerTile);
-    pad.position.set(x, 0.05, z); pad.receiveShadow = true; scene.add(pad);
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 4.2, 8), showerMetal);
-    pole.position.set(x - 1.0, 2.1, z); pole.castShadow = true; scene.add(pole);
-    const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.0, 8), showerMetal);
-    arm.rotation.z = Math.PI / 2; arm.position.set(x - 0.5, 4.15, z); scene.add(arm);
-    const head = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.12, 0.15, 14), showerMetal);
-    head.position.set(x, 4.05, z); scene.add(head);
-    // a little sign
+    const grp = new THREE.Group();
+    grp.position.set(x, 0, z);
+    scene.add(grp);
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(W, 0.1, W), floorMat);
+    pad.position.set(0, 0.05, 0); pad.receiveShadow = true; grp.add(pad);
+    // back wall (south) + two side walls
+    const back = new THREE.Mesh(new THREE.BoxGeometry(W, H, 0.12), tileMat);
+    back.position.set(0, H / 2, -W / 2); back.castShadow = true; grp.add(back);
+    for (const sx of [-1, 1]) {
+      const side = new THREE.Mesh(new THREE.BoxGeometry(0.12, H, W), tileMat);
+      side.position.set(sx * W / 2, H / 2, 0); side.castShadow = true; grp.add(side);
+      addRoofBox(x + sx * W / 2, 0, z, 0.2, H, W);
+    }
+    addRoofBox(x, 0, z - W / 2, W, H, 0.2);
+    // pipe up the back wall, arm out, shower head over the middle
+    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 3.4, 8), showerMetal);
+    pipe.position.set(0.5, 1.7, -W / 2 + 0.1); grp.add(pipe);
+    const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.9, 8), showerMetal);
+    arm.rotation.x = Math.PI / 2; arm.position.set(0.5, 3.35, -W / 2 + 0.55); grp.add(arm);
+    const head = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.14, 0.14, 16), showerMetal);
+    head.position.set(0.5, 3.3, -0.15); grp.add(head);
+    // curtain rail + curtain across the front (z = +W/2)
+    const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, W, 8), showerMetal);
+    rail.rotation.z = Math.PI / 2; rail.position.set(0, CUR_H + 0.25, W / 2); grp.add(rail);
+    const curtain = new THREE.Mesh(curtainGeo, new THREE.MeshStandardMaterial({ map: curtainTex, roughness: 0.6, side: THREE.DoubleSide }));
+    curtain.position.set(-W / 2, CUR_H / 2 + 0.2, W / 2);
+    curtain.castShadow = true;
+    grp.add(curtain);
+    // falling water: a soft cone of streaks, scrolling down
+    const water = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.7, 3.2, 20, 1, true),
+      new THREE.MeshBasicMaterial({ map: showerWaterTex.clone(), transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide }));
+    water.material.map.needsUpdate = true;
+    water.material.map.repeat.set(4, 1);
+    water.position.set(0.5, 1.65, -0.15);
+    water.visible = false;
+    grp.add(water);
+    // sign on top of the back wall
     const c = document.createElement('canvas'); c.width = 256; c.height = 128;
     const g = c.getContext('2d'); g.fillStyle = '#1d6fa5'; g.fillRect(0, 0, 256, 128);
     g.fillStyle = '#fff'; g.font = 'bold 52px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('SHOWER', 128, 68);
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.55), new THREE.MeshStandardMaterial({ map: new THREE.CanvasTexture(c), side: THREE.DoubleSide }));
-    sign.position.set(x - 1.0, 2.6, z + 0.1); scene.add(sign);
-    mapShapes.push({ x, z, w: 2.4, d: 2.4, color: '#9fd8e8' });
-    showers.push({ x, z, headY: 4.0 });
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.7), new THREE.MeshStandardMaterial({ map: new THREE.CanvasTexture(c), side: THREE.DoubleSide }));
+    sign.position.set(0, H + 0.4, -W / 2); grp.add(sign);
+    mapShapes.push({ x, z, w: W, d: W, color: '#9fd8e8' });
+    let curtainF = 0; // 0 open .. 1 shut
+    showers.push({
+      x, z, headY: 3.2, waterX: x + 0.5, waterZ: z - 0.15, frontZ: z + W / 2,
+      setCurtain(f) { curtainF = Math.max(0, Math.min(1, f)); curtain.scale.x = 0.12 + 0.88 * curtainF; },
+      setWater(on) { water.visible = on; },
+      tick(dt) { if (water.visible) water.material.map.offset.y += dt * 2.5; },
+    });
+    showers[showers.length - 1].setCurtain(0);
   }
   for (const x of [30, -95, 150, -230, 270]) beachShower(x, -283);
+  animated.push((dt) => { for (const sh of showers) sh.tick(dt); });
 
   // beach car park
   flat(44, 22, new THREE.MeshStandardMaterial({ color: 0x4f555d, roughness: 0.95 }), -30, 0.014, -282);
@@ -587,7 +657,9 @@ export function createOutskirts(THREE, scene, opts) {
 
   // people on the sand (not the swimmers), for keeping bodies apart (App.jsx separateBodies)
   const mudAt = (x, z) => muds.some(m => ((x - m.x) / m.rx) ** 2 + ((z - m.z) / m.rz) ** 2 < 1);
-  const showerAt = (x, z) => showers.find(s => Math.abs(x - s.x) < 1.2 && Math.abs(z - s.z) < 1.2) || null;
+  // standing in one of the muddy water pools (for ripples)
+  const mudPoolAt = (x, z) => { for (const m of muds) for (const p of m.pools) if (Math.hypot(x - p.x, z - p.z) < p.r) return p; return null; };
+  const showerAt = (x, z) => showers.find(s => Math.abs(x - s.x) < 0.95 && z > s.z - 1.05 && z < s.z + 0.9) || null; // inside the cubicle
   const bodies = () => beachPeople.filter(b => b.mode !== 'swim' && b.p.group.visible).map(b => b.p.group);
-  return { carBlocked, clampHero, inWater, mapShapes, parkedSpots, update, bodies, mudAt, showerAt, showers, muds, SHORE_Z, PIER_X, PIER_Y };
+  return { carBlocked, clampHero, inWater, mapShapes, parkedSpots, update, bodies, mudAt, mudPoolAt, showerAt, showers, muds, SHORE_Z, PIER_X, PIER_Y };
 }
