@@ -8,6 +8,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { createBosses, ARENA } from './bosses.js';
 import { mountChat } from './chat/chat-ui.js';
 import { createStory, MISSIONS, normalizeProgress } from './story.js';
+import { createNami } from './nami.js';
 import { loadCarModels, dressCar, randomCarKind } from './cars.js';
 import { createOutskirts } from './outskirts.js';
 import { createFocus, REWARDS, FOCUS_SEGMENTS } from './focus.js';
@@ -135,6 +136,8 @@ export default function SkylineSwingerMobile() {
   const [storyHud, setStoryHud] = useState(null); // story fight health bar (e.g. Shadow Ninja)
   const [storyOpen, setStoryOpen] = useState(false);
   const storyRef = useRef(null);
+  const namiRef = useRef(null);
+  const [namiUi, setNamiUi] = useState({ call: null, chat: null });
   useEffect(() => {
     document.body.classList.toggle('ss-movie', !!storyUi.cut || storyOpen);
   }, [storyUi.cut, storyOpen]);
@@ -2707,6 +2710,7 @@ export default function SkylineSwingerMobile() {
           if (en.health <= 0 && en.alive) {
             en.alive = false;
             defeatedAny = true;
+            nami.enemyDefeated(en.mesh.position);
             spawnBurst(en.mesh.position.clone(), en.type === 'flyer' ? 0x88e0ff : 0xff5533, 14, { speed: 7, life: 0.6, size: 0.9 });
             sfxDefeat();
             if (d < 8) triggerShake(0.15, 0.2);
@@ -2918,7 +2922,7 @@ export default function SkylineSwingerMobile() {
         ctx.fillText('💀', r + px, r + py);
       }
       // story mission target
-      for (const m of story.markers) {
+      for (const m of [...story.markers, ...nami.markers]) {
         let px = ((m.x - hx) * cy - (m.z - hz) * sy) * sc, py = ((m.x - hx) * sy + (m.z - hz) * cy) * sc;
         const d = Math.hypot(px, py), lim = r - 9;
         if (d > lim) { px = px / d * lim; py = py / d * lim; }
@@ -2997,6 +3001,16 @@ export default function SkylineSwingerMobile() {
       setBossesPaused: (v) => bosses.setPaused(v),
     });
     storyRef.current = story;
+    // Nami, the hero's girlfriend (nami.js)
+    const nami = createNami(THREE, scene, {
+      hero, makeRealPerson, peopleReady, pushOutOfBuildings, playTone, showMsg,
+      onUi: (u) => setNamiUi(u),
+      heroState: () => ({
+        inside: !!insideBuilding, driving: !!driving, onGround, story: story.active,
+        cutscene: story.inCutscene, storyRinging: story.ringing,
+      }),
+    });
+    namiRef.current = nami;
     // danger-sense "tingle" lines around the hero's head
     const senseGroup = new THREE.Group();
     {
@@ -3365,6 +3379,7 @@ export default function SkylineSwingerMobile() {
       updateCars(dt);
       updatePedestrians(dt, t);
       outskirts.update(dt, t, hero.position);
+      nami.update(dt, t);
       updateWaterSplash(dt);
       // the sun (and its shadow box) follows the hero so shadows work out of town too
       sun.position.set(hero.position.x + 80, 140, hero.position.z + 60);
@@ -3610,7 +3625,7 @@ export default function SkylineSwingerMobile() {
         hero, enterables, interiors, joystick, bosses, bossRoof, story, cars, pedestrians, buildings, roofParts, realHero, camera, dodge: () => doDodge(),
         punch: () => { fightRequested = true; },
         use: () => { useRequested = true; },
-        get indoorBots() { return indoorBots; }, get indoorOrbs() { return indoorOrbs; }, get indoorMeds() { return indoorMeds; }, enemies,
+        get indoorBots() { return indoorBots; }, get indoorOrbs() { return indoorOrbs; }, nami, get indoorMeds() { return indoorMeds; }, enemies,
         heal: () => { playerHealth = 100; setHealth(100); },
         // run the game for `secs` of game time right now (each=fn called every step)
         sim: (secs, each) => {
@@ -4154,6 +4169,13 @@ export default function SkylineSwingerMobile() {
           }}>
             📖 STORY
           </div>
+          <div data-ui onClick={() => namiRef.current && namiRef.current.button()} style={{
+            position: 'absolute', top: 46, left: 220, padding: '6px 12px', borderRadius: 18, cursor: 'pointer',
+            background: 'rgba(0,0,0,0.45)', border: '2px solid rgba(255,111,145,0.75)', color: '#ff8fab',
+            fontSize: 13, fontWeight: 'bold', userSelect: 'none'
+          }}>
+            💕 NAMI
+          </div>
           {storyOpen && (
             <div data-ui style={{
               position: 'absolute', top: 86, left: 10, width: 300, maxHeight: 'calc(100% - 110px)', overflowY: 'auto',
@@ -4263,6 +4285,39 @@ export default function SkylineSwingerMobile() {
                   flex: 1, padding: '10px 0', borderRadius: 14, background: '#ef4444', fontWeight: 'bold', cursor: 'pointer'
                 }}>LATER</div>
               </div>
+            </div>
+          )}
+
+          {/* Nami phoning (nami.js) */}
+          {namiUi.call && !storyUi.call && !storyUi.cut && (
+            <div data-ui style={{
+              position: 'absolute', top: '18%', left: '50%', transform: 'translateX(-50%)', zIndex: 45,
+              width: 240, background: 'linear-gradient(180deg,#5a1f3d,#2a1020)', border: '2px solid rgba(255,111,145,0.7)',
+              borderRadius: 22, padding: '14px 14px 12px', color: '#fff', textAlign: 'center', boxShadow: '0 8px 30px rgba(0,0,0,0.5)',
+              animation: 'ssRing 0.5s ease-in-out infinite'
+            }}>
+              <style>{`@keyframes ssRing { 0%,100% { transform: translateX(-50%) rotate(0deg) } 25% { transform: translateX(-50%) rotate(-2deg) } 75% { transform: translateX(-50%) rotate(2deg) } }`}</style>
+              <div style={{ fontSize: 34 }}>📱💕</div>
+              <div style={{ fontSize: 18, fontWeight: 'bold' }}>{namiUi.call.from} is calling...</div>
+              <div style={{ fontSize: 11, opacity: 0.8, marginBottom: 10 }}>{namiUi.call.sub}</div>
+              <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
+                <div onClick={() => namiRef.current && namiRef.current.answer()} style={{
+                  flex: 1, padding: '10px 0', borderRadius: 14, background: '#22c55e', fontWeight: 'bold', cursor: 'pointer'
+                }}>ANSWER</div>
+                <div onClick={() => namiRef.current && namiRef.current.decline()} style={{
+                  flex: 1, padding: '10px 0', borderRadius: 14, background: '#ef4444', fontWeight: 'bold', cursor: 'pointer'
+                }}>LATER</div>
+              </div>
+            </div>
+          )}
+          {/* what Nami says */}
+          {namiUi.chat && !storyUi.cut && (
+            <div style={{
+              position: 'absolute', top: 88, left: '50%', transform: 'translateX(-50%)', zIndex: 43, pointerEvents: 'none',
+              maxWidth: 'min(86%, 380px)', background: 'rgba(42,16,32,0.88)', border: '2px solid rgba(255,111,145,0.75)',
+              borderRadius: 16, padding: '7px 14px', color: '#fff', textAlign: 'center', fontSize: 14, boxShadow: '0 4px 16px rgba(0,0,0,0.4)'
+            }}>
+              <span style={{ color: '#ff8fab', fontWeight: 'bold', marginRight: 6 }}>NAMI</span>{namiUi.chat}
             </div>
           )}
 

@@ -1014,6 +1014,7 @@ export function createStory(THREE, scene, api) {
 
   return {
     get inCutscene() { return !!cut; },
+    get ringing() { return !!call; },
     get active() { return !!mission; },
     get markers() { return [...(target ? [{ x: target.x, z: target.z, icon: '⭐' }] : []), ...extraMarkers]; },
     get progress() { return progress; },
