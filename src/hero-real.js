@@ -29,6 +29,7 @@ export function loadRealHero(THREE, rig) {
     update() {},
     oneShot() {},
     applyOutfit(id, mask) { pending = { id, mask }; },
+    setDirt() {}, setWet() {}, // until the model has loaded
   };
   let pending = { id: 'classic', mask: true };
 
@@ -110,6 +111,8 @@ export function loadRealHero(THREE, rig) {
       uMetal: { value: 0.1 }, uRough: { value: 0.5 },
       uTop: { value: new THREE.Color() }, uSleeve: { value: new THREE.Color() }, uLegs: { value: new THREE.Color() },
       uEye: { value: new THREE.Vector3(eyeX, eyeY, eyeZ) },
+      uDirt: { value: 0 }, // 0 clean .. 1 covered in mud (legs get it first)
+      uWet: { value: 0 },  // just out of the shower: shiny
     };
     mat.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, U);
@@ -117,7 +120,14 @@ export function loadRealHero(THREE, rig) {
         '#include <begin_vertex>', '#include <begin_vertex>\n vBindPos = position;');
       shader.fragmentShader = `
         varying vec3 vBindPos;
-        uniform float uMode, uMask, uMetal, uRough;
+        uniform float uMode, uMask, uMetal, uRough, uDirt, uWet;
+        float dHash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+        float dNoise(vec3 p) {
+          vec3 i = floor(p), f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(mix(dHash(i), dHash(i + vec3(1, 0, 0)), f.x), mix(dHash(i + vec3(0, 1, 0)), dHash(i + vec3(1, 1, 0)), f.x), f.y),
+                     mix(mix(dHash(i + vec3(0, 0, 1)), dHash(i + vec3(1, 0, 1)), f.x), mix(dHash(i + vec3(0, 1, 1)), dHash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+        }
         uniform vec3 uMain, uSecond, uAccent, uEmblem, uMaskCol, uLens, uTop, uSleeve, uLegs, uEye;
         float hexEdge(vec2 p) {
           vec2 r = vec2(1.0, 1.7320508), h = r * 0.5;
@@ -185,12 +195,28 @@ export function loadRealHero(THREE, rig) {
                 diffuseColor.rgb = c * mix(1.0, shade, 0.25);
               }
             }
+          }
+          // mud splotches: blotchy noise, more of it the dirtier he is, feet and legs first
+          float dirtM = 0.0;
+          if (uDirt > 0.001) {
+            vec3 dp = vBindPos;
+            // separate splats (never one smooth brown layer: the suit always shows
+            // between them, so he looks muddy, not like bare skin)
+            float n = 0.55 * dNoise(dp * 9.0) + 0.3 * dNoise(dp * 23.0 + 3.1) + 0.15 * dNoise(dp * 57.0 + 7.7);
+            float low = clamp(1.0 - dp.y / 1.9, 0.0, 1.0);
+            float t = 1.25 - uDirt * 0.58;
+            dirtM = smoothstep(t, t + 0.03, n + low * 0.3) * 0.95;
+            vec3 mud = mix(vec3(0.075, 0.05, 0.025), vec3(0.14, 0.09, 0.04), dNoise(dp * 41.0));
+            diffuseColor.rgb = mix(diffuseColor.rgb, mud, dirtM);
           }`)
         .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
-          metalnessFactor = mix(metalnessFactor, uMetal, suitArea);`)
+          metalnessFactor = mix(metalnessFactor, uMetal, suitArea);
+          metalnessFactor *= 1.0 - dirtM;`)
         .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
           roughnessFactor = mix(roughnessFactor, uRough, suitArea);
-          if (uMode > 1.5 && !(vBindPos.y > uEye.y - 0.15) && abs(vBindPos.x) < 0.70) roughnessFactor = 0.95; // cloth isn't shiny`)
+          if (uMode > 1.5 && !(vBindPos.y > uEye.y - 0.15) && abs(vBindPos.x) < 0.70) roughnessFactor = 0.95; // cloth isn't shiny
+          roughnessFactor = mix(roughnessFactor, 0.9, dirtM);                  // mud is matt
+          roughnessFactor = mix(roughnessFactor, 0.12, uWet * (1.0 - dirtM));  // wet from the shower: shiny`)
         .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
           // clothes hide most of the muscle bumps from the normal map
           if (uMode > 1.5 && !(vBindPos.y > uEye.y - 0.15) && abs(vBindPos.x) < 0.70) normal = normalize(mix(normal, nonPerturbedNormal, 0.75));`);
@@ -274,6 +300,8 @@ export function loadRealHero(THREE, rig) {
     api.ready = true;
     api.model = model;
     api.applyOutfit = applyOutfit;
+    api.setDirt = (v) => { U.uDirt.value = v; };
+    api.setWet = (v) => { U.uWet.value = v; };
     // one-off moves on top of the movement (punch, land, hit)
     api.oneShot = (name, dur) => {
       const act = actions[name];

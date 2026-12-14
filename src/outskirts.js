@@ -299,6 +299,28 @@ export function createOutskirts(THREE, scene, opts) {
     }
   }
 
+  // muddy puddles (walk through them and Carl gets muddy, see App.jsx)
+  const muds = [];
+  const mudMat = new THREE.MeshStandardMaterial({ color: 0x4a3420, roughness: 0.35, metalness: 0 });
+  const mudGeo = new THREE.CircleGeometry(1, 24);
+  function mud(x, z, rx, rz) {
+    const m = new THREE.Mesh(mudGeo, mudMat);
+    m.rotation.x = -Math.PI / 2;
+    m.scale.set(rx, rz, 1);
+    m.position.set(x, 0.025, z);
+    m.receiveShadow = true;
+    scene.add(m);
+    // a few darker wet blobs on top so it doesn't look like a flat sticker
+    for (let i = 0; i < 3; i++) {
+      const b = new THREE.Mesh(mudGeo, new THREE.MeshStandardMaterial({ color: 0x35240f, roughness: 0.2 }));
+      b.rotation.x = -Math.PI / 2;
+      b.scale.set(rx * rand(0.2, 0.4), rz * rand(0.2, 0.4), 1);
+      b.position.set(x + rand(-rx, rx) * 0.5, 0.03, z + rand(-rz, rz) * 0.5);
+      scene.add(b);
+    }
+    mapShapes.push({ x, z, w: rx * 2, d: rz * 2, color: '#5a4028' });
+    muds.push({ x, z, rx, rz });
+  }
   function farm(x, z, opts2) {
     farmhouse(x - 18, z - 4);
     barn(x + 10, z - 6);
@@ -308,6 +330,9 @@ export function createOutskirts(THREE, scene, opts) {
     // pen with animals, and crop fields beside it
     const penX = x + (opts2.penSide || 1) * 40, penZ = z;
     fence(penX, penZ, 34, 26, true);
+    mud(penX - 6, penZ + 4, 4.5, 3);   // the animals' muddy patch
+    mud(penX + 8, penZ - 6, 3, 2.2);
+    mud(x - 4, z + 22, 3.5, 2.5);      // by the farmyard gate
     keepClear.push({ x: penX, z: penZ, hw: 19, hd: 15 });
     mapShapes.push({ x: penX, z: penZ, w: 34, d: 26, color: '#6e9e48' });
     if (opts2.animal === 'sheep') herd(makeSheep, 8, penX, penZ, 14, 10);
@@ -457,6 +482,30 @@ export function createOutskirts(THREE, scene, opts) {
     towel.position.set(x + 1, 0.03, z + 0.4); towel.rotation.y = rand(-0.3, 0.3); scene.add(towel);
     umbrellaSpots.push({ x, z });
   }
+  // outdoor beach showers (rinse the mud off; Carl keeps his suit on)
+  const showers = [];
+  const showerMetal = new THREE.MeshStandardMaterial({ color: 0xc9d1d9, roughness: 0.3, metalness: 0.8 });
+  const showerTile = new THREE.MeshStandardMaterial({ color: 0x9fd8e8, roughness: 0.4 });
+  function beachShower(x, z) {
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.1, 2.4), showerTile);
+    pad.position.set(x, 0.05, z); pad.receiveShadow = true; scene.add(pad);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 4.2, 8), showerMetal);
+    pole.position.set(x - 1.0, 2.1, z); pole.castShadow = true; scene.add(pole);
+    const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.0, 8), showerMetal);
+    arm.rotation.z = Math.PI / 2; arm.position.set(x - 0.5, 4.15, z); scene.add(arm);
+    const head = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.12, 0.15, 14), showerMetal);
+    head.position.set(x, 4.05, z); scene.add(head);
+    // a little sign
+    const c = document.createElement('canvas'); c.width = 256; c.height = 128;
+    const g = c.getContext('2d'); g.fillStyle = '#1d6fa5'; g.fillRect(0, 0, 256, 128);
+    g.fillStyle = '#fff'; g.font = 'bold 52px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('SHOWER', 128, 68);
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.55), new THREE.MeshStandardMaterial({ map: new THREE.CanvasTexture(c), side: THREE.DoubleSide }));
+    sign.position.set(x - 1.0, 2.6, z + 0.1); scene.add(sign);
+    mapShapes.push({ x, z, w: 2.4, d: 2.4, color: '#9fd8e8' });
+    showers.push({ x, z, headY: 4.0 });
+  }
+  for (const x of [30, -95, 150, -230, 270]) beachShower(x, -283);
+
   // beach car park
   flat(44, 22, new THREE.MeshStandardMaterial({ color: 0x4f555d, roughness: 0.95 }), -30, 0.014, -282);
   mapShapes.push({ x: -30, z: -282, w: 44, d: 22, color: '#5b6270' });
@@ -537,6 +586,8 @@ export function createOutskirts(THREE, scene, opts) {
   function update(dt, t, heroPos) { for (const f of animated) f(dt, t, heroPos); }
 
   // people on the sand (not the swimmers), for keeping bodies apart (App.jsx separateBodies)
+  const mudAt = (x, z) => muds.some(m => ((x - m.x) / m.rx) ** 2 + ((z - m.z) / m.rz) ** 2 < 1);
+  const showerAt = (x, z) => showers.find(s => Math.abs(x - s.x) < 1.2 && Math.abs(z - s.z) < 1.2) || null;
   const bodies = () => beachPeople.filter(b => b.mode !== 'swim' && b.p.group.visible).map(b => b.p.group);
-  return { carBlocked, clampHero, inWater, mapShapes, parkedSpots, update, bodies, SHORE_Z, PIER_X, PIER_Y };
+  return { carBlocked, clampHero, inWater, mapShapes, parkedSpots, update, bodies, mudAt, showerAt, showers, muds, SHORE_Z, PIER_X, PIER_Y };
 }

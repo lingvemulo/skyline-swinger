@@ -2453,6 +2453,7 @@ export default function SkylineSwingerMobile() {
         triggerShake(0.1, 0.15);
         sfxLand();
         realHero.oneShot('Jump_Land', 0.35);
+        if (!insideBuilding && hero.position.y < 2.5) addDirt(0.025); // dusty landing on the street
       }
       onGroundPrev = onGround;
 
@@ -2703,6 +2704,59 @@ export default function SkylineSwingerMobile() {
       }
     }
 
+    // ---------- Getting muddy + beach showers (Max's idea) ----------
+    // Mud puddles at the farms, beating Voltbots up close and hard landings
+    // make Carl dirty (mud splotches on his suit, legs first). Stand under one
+    // of the 🚿 showers on the beach to wash it off (he keeps his suit on).
+    let dirt = 0, wet = 0, squelchT = 0, showerT = 0, muddyWarned = false;
+    function addDirt(v) { dirt = Math.min(1, dirt + v); }
+    function updateDirt(dt) {
+      const out = !insideBuilding && !driving;
+      if (out && onGround && hero.position.y < 2.5 && outskirts.mudAt(hero.position.x, hero.position.z)) {
+        const moving = Math.hypot(heroVelocity.x, heroVelocity.z) > 1;
+        addDirt(dt * (moving ? 0.4 : 0.15));
+        squelchT -= dt;
+        if (squelchT <= 0) {
+          squelchT = moving ? 0.28 : 0.8;
+          playNoise({ duration: 0.12, gain: 0.18, filterFreq: 260 });
+          spawnBurst(hero.position.clone().add(new THREE.Vector3(0, -1.3, 0)), 0x4a3420, 5, { speed: 2.5, life: 0.4, size: 0.35, gravity: -18 });
+        }
+      }
+      const shower = out && onGround ? outskirts.showerAt(hero.position.x, hero.position.z) : null;
+      if (shower) {
+        const before = dirt;
+        dirt = Math.max(0, dirt - dt * 0.4);
+        wet = 1;
+        showerT -= dt;
+        if (showerT <= 0) {
+          showerT = 0.22;
+          playNoise({ duration: 0.3, gain: 0.07, filterFreq: 4200 });
+        }
+        // water coming down from the shower head
+        for (let i = 0; i < 2; i++) {
+          spawnBurst(new THREE.Vector3(shower.x + (Math.random() - 0.5) * 0.45, shower.headY - 0.1, shower.z + (Math.random() - 0.5) * 0.45),
+            0x9fdcff, 1, { speed: 0.4, life: 0.35, size: 0.18, gravity: -40 });
+        }
+        if (before > 0.02 && dirt <= 0.02) {
+          dirt = 0;
+          showMsg('Squeaky clean! ✨🧼', 1800);
+          playTone({ freq: 880, freqEnd: 1760, duration: 0.25, type: 'triangle', gain: 0.1 });
+          spawnBurst(hero.position.clone(), 0xffffff, 12, { speed: 3, life: 0.6, size: 0.3, gravity: 2 });
+          muddyWarned = false;
+          nami.remark('clean');
+        }
+      } else {
+        wet = Math.max(0, wet - dt / 6);
+      }
+      if (dirt > 0.35 && !muddyWarned) {
+        muddyWarned = true;
+        showMsg("You're all muddy! 😆 Find a 🚿 shower at the beach", 3200);
+        nami.remark('muddy');
+      }
+      realHero.setDirt(dirt);
+      realHero.setWet(wet);
+    }
+
     function damagePlayer(amount, knockDir = null, knockForce = 0) {
       if (invincibleT > 0) return;
       if (focus.absorbHit()) { invincibleT = 0.8; return; }
@@ -2762,6 +2816,7 @@ export default function SkylineSwingerMobile() {
             en.alive = false;
             defeatedAny = true;
             nami.enemyDefeated(en.mesh.position);
+            if (d < 6) addDirt(0.06); // oily robot bits
             spawnBurst(en.mesh.position.clone(), en.type === 'flyer' ? 0x88e0ff : 0xff5533, 14, { speed: 7, life: 0.6, size: 0.9 });
             sfxDefeat();
             if (d < 8) triggerShake(0.15, 0.2);
@@ -2973,7 +3028,8 @@ export default function SkylineSwingerMobile() {
         ctx.fillText('💀', r + px, r + py);
       }
       // story mission target
-      for (const m of [...story.markers, ...nami.markers]) {
+      const showerMarks = dirt > 0.2 ? outskirts.showers.map(sh => ({ x: sh.x, z: sh.z, icon: '🚿' })) : [];
+      for (const m of [...story.markers, ...nami.markers, ...showerMarks]) {
         let px = ((m.x - hx) * cy - (m.z - hz) * sy) * sc, py = ((m.x - hx) * sy + (m.z - hz) * cy) * sc;
         const d = Math.hypot(px, py), lim = r - 9;
         if (d > lim) { px = px / d * lim; py = py / d * lim; }
@@ -3444,6 +3500,7 @@ export default function SkylineSwingerMobile() {
       outskirts.update(dt, t, hero.position);
       nami.update(dt, t);
       separateBodies(nami, nami.kissing);
+      updateDirt(dt);
       updateWaterSplash(dt);
       // the sun (and its shadow box) follows the hero so shadows work out of town too
       sun.position.set(hero.position.x + 80, 140, hero.position.z + 60);
@@ -3690,7 +3747,7 @@ export default function SkylineSwingerMobile() {
         hero, heroRig, enterables, interiors, joystick, bosses, bossRoof, story, cars, pedestrians, buildings, roofParts, realHero, camera, dodge: () => doDodge(),
         punch: () => { fightRequested = true; },
         use: () => { useRequested = true; },
-        get indoorBots() { return indoorBots; }, get indoorOrbs() { return indoorOrbs; }, nami, get indoorMeds() { return indoorMeds; }, enemies,
+        get indoorBots() { return indoorBots; }, get indoorOrbs() { return indoorOrbs; }, nami, get dirt() { return dirt; }, setDirt: (v) => { dirt = v; }, get indoorMeds() { return indoorMeds; }, enemies,
         heal: () => { playerHealth = 100; setHealth(100); },
         // run the game for `secs` of game time right now (each=fn called every step)
         sim: (secs, each) => {

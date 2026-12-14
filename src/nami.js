@@ -349,6 +349,12 @@ export function createNami(THREE, scene, api) {
       callT = -60;
       say('Okay! Call you later! 💕', 2.4);
     },
+    // Carl got muddy / showered (App.jsx updateDirt)
+    remark(kind) {
+      if (mode !== 'follow' || !person || !person.group.visible) return;
+      if (kind === 'muddy') say(pick(["Eww, you're all muddy! 😆 Go and have a shower at the beach! 🚿", 'Haha, you look like a mud monster! 😂']), 3);
+      else if (kind === 'clean') say(pick(["Ooh, all clean and shiny! 😊✨", 'Much better! 😄💕']), 2.6);
+    },
     // a Voltbot was beaten somewhere
     enemyDefeated(at) {
       if (mode !== 'follow' || !person || !person.group.visible) return;
