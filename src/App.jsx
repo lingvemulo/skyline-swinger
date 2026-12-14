@@ -3054,7 +3054,7 @@ export default function SkylineSwingerMobile() {
     storyRef.current = story;
     // Nami, the hero's girlfriend (nami.js)
     const nami = createNami(THREE, scene, {
-      hero, makeRealPerson, peopleReady, pushOutOfBuildings, playTone, showMsg,
+      hero, heroModel: () => realHero.model, makeRealPerson, peopleReady, pushOutOfBuildings, playTone, showMsg,
       onUi: (u) => setNamiUi(u),
       heroState: () => ({
         inside: !!insideBuilding, driving: !!driving, onGround, story: story.active,

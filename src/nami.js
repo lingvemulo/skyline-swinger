@@ -4,7 +4,7 @@
 // she's at home she phones you now and then to come and visit (💕 on the map).
 //
 // createNami(THREE, scene, api)
-// api: { hero, makeRealPerson, peopleReady, pushOutOfBuildings(pos, r, feetY),
+// api: { hero, heroModel() -> the realistic hero model (for the kiss), makeRealPerson, peopleReady, pushOutOfBuildings(pos, r, feetY),
 //        playTone(opts), showMsg(text, ms), onUi({ call, chat }),
 //        heroState() -> { inside, driving, onGround, story, storyRinging, cutscene } }
 
@@ -117,7 +117,21 @@ export function createNami(THREE, scene, api) {
   }
 
   // ----- kiss: face each other, lean in, mwah + hearts, lean back -----
-  const KISS_T = 2.3, KISS_GAP = 0.85, KISS_LEAN = 0.14;
+  const KISS_T = 2.4, KISS_LEAN = 0.12;
+  const KISS_LIPS = 0.27;   // head-bone to head-bone distance when their lips touch (faces ~0.13-0.15 deep)
+  const _hp = new THREE.Vector3(), _np = new THREE.Vector3(), _ax = new THREE.Vector3(), _fw = new THREE.Vector3();
+  const _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _q3 = new THREE.Quaternion();
+  // tip a bone forward/down (angle > 0) or back/up (angle < 0) about the body's own sideways axis
+  function nod(bone, yaw, angle) {
+    if (!bone || !angle) return;
+    _fw.set(Math.sin(yaw), 0, Math.cos(yaw));
+    _ax.set(0, 1, 0).cross(_fw).normalize();
+    _q1.setFromAxisAngle(_ax, angle);
+    bone.getWorldQuaternion(_q2).premultiply(_q1);
+    bone.parent.getWorldQuaternion(_q3).invert();
+    bone.quaternion.copy(_q3.multiply(_q2));
+    bone.updateMatrixWorld(true);
+  }
   function canKissNow(st) {
     if (mode !== 'follow' || kiss || kissCd > 0 || !person || !person.group.visible) return false;
     if (st.driving || !st.onGround || hero.position.y > 3.5) return false;
@@ -125,23 +139,48 @@ export function createNami(THREE, scene, api) {
   }
   function startKiss() {
     if (!canKissNow(api.heroState())) return false;
-    kiss = { t: 0, mwah: false };
     // Carl turns to her, she steps up close
     const ang = Math.atan2(pos.x - hero.position.x, pos.z - hero.position.z);
+    kiss = { t: 0, mwah: false, ang, gap: 0.85, tip: 0 };
     hero.rotation.set(0, ang, 0);
-    pos.set(hero.position.x + Math.sin(ang) * KISS_GAP, 0, hero.position.z + Math.cos(ang) * KISS_GAP);
+    pos.set(hero.position.x + Math.sin(ang) * kiss.gap, 0, hero.position.z + Math.cos(ang) * kiss.gap);
     person.group.rotation.y = ang + Math.PI;
     say('😊💕', 2);
     return true;
   }
+  // runs after both bodies have been animated this frame: lean in, she goes up on
+  // tiptoe and looks up, he looks down, and she steps in until their lips meet
   function updateKiss(dt) {
     kiss.t += dt;
-    const k = kiss.t;
-    const lean = k < 0.25 ? 0 : k < 0.65 ? (k - 0.25) / 0.4 : k < 1.65 ? 1 : k < 2.05 ? 1 - (k - 1.65) / 0.4 : 0;
+    const k = kiss.t, g = person.group;
+    const lean = k < 0.25 ? 0 : k < 0.75 ? (k - 0.25) / 0.5 : k < 1.75 ? 1 : k < 2.15 ? 1 - (k - 1.75) / 0.4 : 0;
     const e = lean * lean * (3 - 2 * lean);
     hero.rotation.x = e * KISS_LEAN;
-    person.group.rotation.x = e * KISS_LEAN;
-    if (!kiss.mwah && k > 0.7) {
+    g.rotation.x = e * KISS_LEAN;
+    const heroModel = api.heroModel && api.heroModel();
+    const hHead = heroModel && heroModel.getObjectByName('Head');
+    const nHead = person.model.getObjectByName('Head');
+    // heads: measure with the lean, then bend necks and close the gap
+    hero.updateMatrixWorld(true);
+    g.position.set(pos.x, kiss.tip * e, pos.z);
+    g.updateMatrixWorld(true);
+    if (hHead && nHead && e > 0) {
+      nod(heroModel.getObjectByName('neck_01'), kiss.ang, e * 0.22);
+      nod(hHead, kiss.ang, e * 0.16);
+      nod(person.model.getObjectByName('neck_01'), kiss.ang + Math.PI, -e * 0.12);
+      nod(nHead, kiss.ang + Math.PI, -e * 0.22);
+      hHead.getWorldPosition(_hp);
+      nHead.getWorldPosition(_np);
+      // she's a bit shorter: up on her toes (as far as she can) to reach him
+      const dy = _hp.y - _np.y - 0.06;
+      kiss.tip = Math.max(0, Math.min(0.2, kiss.tip + dy * 0.5));
+      // step in / out so the faces just touch
+      const flat = Math.hypot(_hp.x - _np.x, _hp.z - _np.z);
+      kiss.gap = Math.max(0.35, Math.min(0.9, kiss.gap - (flat - KISS_LIPS) * 0.5 * e));
+      pos.set(hero.position.x + Math.sin(kiss.ang) * kiss.gap, 0, hero.position.z + Math.cos(kiss.ang) * kiss.gap);
+      g.position.set(pos.x, kiss.tip * e, pos.z);
+    }
+    if (!kiss.mwah && k > 0.95) {
       kiss.mwah = true;
       api.playTone({ freq: 1400, freqEnd: 700, duration: 0.12, type: 'sine', gain: 0.12 });
       api.playTone({ freq: 880, freqEnd: 1320, duration: 0.3, type: 'triangle', gain: 0.08, delay: 0.25 });
@@ -149,7 +188,8 @@ export function createNami(THREE, scene, api) {
     }
     if (k >= KISS_T) {
       hero.rotation.x = 0;
-      person.group.rotation.x = 0;
+      g.rotation.x = 0;
+      g.position.y = 0;
       kiss = null;
       kissCd = 2;
       say(pick(['Hehe! 😊💕', "You're the best! 💕", 'Love you, hero! 💕', '*blushes* 😊']), 2.6);
@@ -222,10 +262,9 @@ export function createNami(THREE, scene, api) {
     if (kiss) {
       if (hidden) { hero.rotation.x = 0; g.rotation.x = 0; kiss = null; }
       else {
-        updateKiss(dt);
-        g.position.copy(pos);
         person.play('Idle_Loop');
         person.update(dt);
+        updateKiss(dt);
         return;
       }
     }
