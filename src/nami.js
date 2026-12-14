@@ -117,7 +117,7 @@ export function createNami(THREE, scene, api) {
   }
 
   // ----- kiss: face each other, lean in, mwah + hearts, lean back -----
-  const KISS_T = 2.4, KISS_LEAN = 0.12;
+  const KISS_T = 2.4, KISS_LEAN = 0.12, KISS_TOES = 0.55; // foot tilt for tiptoes (radians)
   const KISS_LIPS = 0.27;   // head-bone to head-bone distance when their lips touch (faces ~0.13-0.15 deep)
   const _hp = new THREE.Vector3(), _np = new THREE.Vector3(), _ax = new THREE.Vector3(), _fw = new THREE.Vector3();
   const _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _q3 = new THREE.Quaternion();
@@ -141,7 +141,7 @@ export function createNami(THREE, scene, api) {
     if (!canKissNow(api.heroState())) return false;
     // Carl turns to her, she steps up close
     const ang = Math.atan2(pos.x - hero.position.x, pos.z - hero.position.z);
-    kiss = { t: 0, mwah: false, ang, gap: 0.85, tip: 0 };
+    kiss = { t: 0, mwah: false, ang, gap: 0.85, bend: 0.1, tip: null };
     hero.rotation.set(0, ang, 0);
     pos.set(hero.position.x + Math.sin(ang) * kiss.gap, 0, hero.position.z + Math.cos(ang) * kiss.gap);
     person.group.rotation.y = ang + Math.PI;
@@ -160,20 +160,35 @@ export function createNami(THREE, scene, api) {
     const heroModel = api.heroModel && api.heroModel();
     const hHead = heroModel && heroModel.getObjectByName('Head');
     const nHead = person.model.getObjectByName('Head');
-    // heads: measure with the lean, then bend necks and close the gap
+    // real tiptoes: feet tip down onto the balls of her feet and she rises
+    // only by as much as that lifts her ankles (toes stay on the ground)
+    const footL = person.model.getObjectByName('foot_l'), footR = person.model.getObjectByName('foot_r');
+    if (kiss.tip === null) {
+      const ball = person.model.getObjectByName('ball_l');
+      let len = 0.15;
+      if (footL && ball) len = footL.getWorldPosition(_hp).distanceTo(ball.getWorldPosition(_np));
+      kiss.tip = Math.min(0.09, len * Math.sin(KISS_TOES) * 0.9);
+    }
     hero.updateMatrixWorld(true);
     g.position.set(pos.x, kiss.tip * e, pos.z);
     g.updateMatrixWorld(true);
     if (hHead && nHead && e > 0) {
-      nod(heroModel.getObjectByName('neck_01'), kiss.ang, e * 0.22);
-      nod(hHead, kiss.ang, e * 0.16);
+      nod(footL, kiss.ang + Math.PI, e * KISS_TOES);
+      nod(footR, kiss.ang + Math.PI, e * KISS_TOES);
+      // toes bend back so they lie flat on the ground
+      nod(person.model.getObjectByName('ball_l'), kiss.ang + Math.PI, -e * KISS_TOES);
+      nod(person.model.getObjectByName('ball_r'), kiss.ang + Math.PI, -e * KISS_TOES);
+      // Carl bends down to her (as much as he needs to), she looks up at him
+      nod(heroModel.getObjectByName('spine_03'), kiss.ang, e * kiss.bend);
+      nod(heroModel.getObjectByName('neck_01'), kiss.ang, e * 0.2);
+      nod(hHead, kiss.ang, e * 0.14);
       nod(person.model.getObjectByName('neck_01'), kiss.ang + Math.PI, -e * 0.12);
       nod(nHead, kiss.ang + Math.PI, -e * 0.22);
       hHead.getWorldPosition(_hp);
       nHead.getWorldPosition(_np);
-      // she's a bit shorter: up on her toes (as far as she can) to reach him
-      const dy = _hp.y - _np.y - 0.06;
-      kiss.tip = Math.max(0, Math.min(0.2, kiss.tip + dy * 0.5));
+      // his head (a bit higher, he's looking down at her) vs hers
+      const dy = _hp.y - _np.y - 0.05;
+      kiss.bend = Math.max(0, Math.min(0.5, kiss.bend + dy * 0.6 * e));
       // step in / out so the faces just touch
       const flat = Math.hypot(_hp.x - _np.x, _hp.z - _np.z);
       kiss.gap = Math.max(0.35, Math.min(0.9, kiss.gap - (flat - KISS_LIPS) * 0.5 * e));
