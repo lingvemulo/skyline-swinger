@@ -3204,9 +3204,10 @@ export default function SkylineSwingerMobile() {
         const rev = Math.abs(d.speed);
         driving.engine.osc.frequency.setTargetAtTime(40 + rev * 4.5 + Math.abs(throttle) * 12, audioCtx.currentTime, 0.08);
       }
-      // camera swings round behind the car
+      // camera swings round behind the car, and stays behind it when reversing
+      // (Max didn't like the view flipping round to the front)
       if (Math.abs(d.speed) > 1.5 && !mouseLook.active) {
-        const behind = d.heading + (d.speed < -1 ? 0 : Math.PI);
+        const behind = d.heading + Math.PI;
         yaw += angDiff(behind, yaw) * Math.min(1, dt * 2.5);
       }
     }
