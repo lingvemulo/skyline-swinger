@@ -1535,13 +1535,60 @@ export default function SkylineSwingerMobile() {
     // but collected orbs / beaten Voltbots are remembered per building.
     const INDOOR_ORBS = [[0, -4, 8], [0, 6, -3], [1, 0, -0.5], [1, -6, -10], [2, 5, -1], [2, -3, -11]];
     const INDOOR_BOTS = [[0, 4, -1.5], [1, 3, 0], [2, -1, 3]];
-    const buildingProgress = new Map(); // enterable -> { orbs: Set, bots: Set }
+    const buildingProgress = new Map(); // enterable -> { orbs: Set, bots: Set, meds: Set }
     let indoorOrbs = [];
+    // Medicine bottles on the shop floor (Max's idea): walk into one to drink it
+    // and get health back. Each shop's bottles stay drunk once they're gone.
+    // floor, x, z, height of the surface it stands on (checkout counters, tops of the shelf islands;
+    // furniture is 1.4x its size in metres, see furniture.js S)
+    const SHOP_MEDS = [[0, 5.15, 7.2, 1.33], [0, 8.35, 7.2, 1.33], [0, -1.5, -3.6, 2.24], [0, 5.5, -3.6, 2.24]];
+    const MED_HEAL = 40;
+    let indoorMeds = [];
+    const medLabelTex = (() => {
+      const c = document.createElement('canvas'); c.width = 64; c.height = 64;
+      const g = c.getContext('2d');
+      g.fillStyle = '#ffffff'; g.fillRect(0, 0, 64, 64);
+      g.fillStyle = '#e8263a'; g.fillRect(24, 10, 16, 44); g.fillRect(10, 24, 44, 16);
+      const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    })();
+    const medParts = {
+      body: new THREE.CylinderGeometry(0.13, 0.13, 0.34, 14),
+      neck: new THREE.CylinderGeometry(0.07, 0.11, 0.08, 14),
+      cap: new THREE.CylinderGeometry(0.08, 0.08, 0.08, 14),
+      label: new THREE.CylinderGeometry(0.135, 0.135, 0.16, 14, 1, true),
+      glass: new THREE.MeshStandardMaterial({ color: 0xff4f8b, emissive: 0x8a1240, emissiveIntensity: 0.6, roughness: 0.2, transparent: true, opacity: 0.85 }),
+      capMat: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5 }),
+      labelMat: new THREE.MeshStandardMaterial({ map: medLabelTex, roughness: 0.6 }),
+      glow: new THREE.MeshBasicMaterial({ color: 0x7dff9a, transparent: true, opacity: 0.22, depthWrite: false }),
+      glowGeo: new THREE.SphereGeometry(0.36, 12, 10),
+    };
+    function makeMedicine() {
+      const g = new THREE.Group();
+      const body = new THREE.Mesh(medParts.body, medParts.glass); body.position.y = 0.17;
+      const neck = new THREE.Mesh(medParts.neck, medParts.glass); neck.position.y = 0.38;
+      const cap = new THREE.Mesh(medParts.cap, medParts.capMat); cap.position.y = 0.46;
+      const label = new THREE.Mesh(medParts.label, medParts.labelMat); label.position.y = 0.17;
+      const glow = new THREE.Mesh(medParts.glowGeo, medParts.glow); glow.position.y = 0.25;
+      g.add(body, neck, cap, label, glow);
+      g.scale.setScalar(1.3);
+      return g;
+    }
     let indoorBots = [];
     function populateInterior(ent, interior) {
-      if (!buildingProgress.has(ent)) buildingProgress.set(ent, { orbs: new Set(), bots: new Set() });
+      if (!buildingProgress.has(ent)) buildingProgress.set(ent, { orbs: new Set(), bots: new Set(), meds: new Set() });
       const prog = buildingProgress.get(ent);
       const o = interior.origin;
+      if (interior.type === 'shop') {
+        SHOP_MEDS.forEach(([k, x, z, h], i) => {
+          if (prog.meds.has(i)) return;
+          const med = makeMedicine();
+          med.position.set(o.x + x, o.y + k * FLOOR_H + h, o.z + z);
+          med.userData = { idx: i, floorY: o.y + k * FLOOR_H, baseY: med.position.y, phase: Math.random() * 6 };
+          scene.add(med);
+          indoorMeds.push(med);
+        });
+      }
       INDOOR_ORBS.forEach(([k, x, z], i) => {
         if (prog.orbs.has(i)) return;
         const orb = new THREE.Mesh(orbGeo, orbMat);
@@ -1584,6 +1631,8 @@ export default function SkylineSwingerMobile() {
       }
       indoorOrbs = [];
       indoorBots = [];
+      for (const med of indoorMeds) scene.remove(med);
+      indoorMeds = [];
     }
     const tmpPos = new THREE.Vector3(), zeroVel = new THREE.Vector3();
     // keep indoor Voltbots out of walls/furniture; they only wake up on the hero's floor
@@ -2568,6 +2617,38 @@ export default function SkylineSwingerMobile() {
       }
     }
 
+    function sfxDrink() {
+      // glug glug, then a happy chime
+      for (let i = 0; i < 3; i++) playTone({ freq: 220 - i * 20, freqEnd: 140, duration: 0.09, type: 'sine', gain: 0.18, delay: i * 0.14 });
+      playTone({ freq: 660, freqEnd: 990, duration: 0.25, type: 'triangle', gain: 0.12, delay: 0.45 });
+      playTone({ freq: 990, freqEnd: 1320, duration: 0.3, type: 'triangle', gain: 0.1, delay: 0.6 });
+    }
+    let medFullMsgT = 0;
+    function updateMedicine(dt, t) {
+      medFullMsgT = Math.max(0, medFullMsgT - dt);
+      const prog = currentEnterable && buildingProgress.get(currentEnterable);
+      for (let i = indoorMeds.length - 1; i >= 0; i--) {
+        const med = indoorMeds[i];
+        med.rotation.y += dt * 1.5;
+        med.position.y = med.userData.baseY + (Math.sin(t * 2 + med.userData.phase) + 1) * 0.06;
+        const feetY = hero.position.y - 1.5;
+        if (Math.abs(feetY - med.userData.floorY) > 2) continue; // different floor
+        if (Math.hypot(hero.position.x - med.position.x, hero.position.z - med.position.z) > 1.5) continue;
+        if (playerHealth >= 99.5) {
+          if (medFullMsgT <= 0) { showMsg('Health is full - save the medicine for later!', 1500); medFullMsgT = 3; }
+          continue;
+        }
+        playerHealth = Math.min(100, playerHealth + MED_HEAL);
+        setHealth(playerHealth);
+        sfxDrink();
+        spawnBurst(hero.position.clone(), 0x7dff9a, 14, { speed: 3, life: 0.6, size: 0.35, gravity: -4 });
+        showMsg('Glug glug! +' + MED_HEAL + ' health', 1400);
+        scene.remove(med);
+        indoorMeds.splice(i, 1);
+        if (prog) prog.meds.add(med.userData.idx);
+      }
+    }
+
     function damagePlayer(amount, knockDir = null, knockForce = 0) {
       if (invincibleT > 0) return;
       if (focus.absorbHit()) { invincibleT = 0.8; return; }
@@ -3293,6 +3374,7 @@ export default function SkylineSwingerMobile() {
       followSky();
       updateWebLine();
       updateOrbs(dt, t);
+      if (indoorMeds.length) updateMedicine(dt, t);
       updateHeroShadow();
       if (!insideBuilding) drawMiniMap(dt);
       if (fightBtnRef.current) fightBtnRef.current.style.opacity = attackCooldownT > 0 ? '0.45' : '1';
@@ -3528,7 +3610,7 @@ export default function SkylineSwingerMobile() {
         hero, enterables, interiors, joystick, bosses, bossRoof, story, cars, pedestrians, buildings, roofParts, realHero, camera, dodge: () => doDodge(),
         punch: () => { fightRequested = true; },
         use: () => { useRequested = true; },
-        get indoorBots() { return indoorBots; }, get indoorOrbs() { return indoorOrbs; }, enemies,
+        get indoorBots() { return indoorBots; }, get indoorOrbs() { return indoorOrbs; }, get indoorMeds() { return indoorMeds; }, enemies,
         heal: () => { playerHealth = 100; setHealth(100); },
         // run the game for `secs` of game time right now (each=fn called every step)
         sim: (secs, each) => {
