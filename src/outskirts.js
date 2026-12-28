@@ -41,7 +41,7 @@ function speckle(ctx, w, h, n, colors, size = 2) {
 }
 
 export function createOutskirts(THREE, scene, opts) {
-  const { CITY_SIZE, addRoofBox, peopleReady, makeRealPerson, randomCivilian, beachReady = () => true } = opts;
+  const { CITY_SIZE, addRoofBox, peopleReady, makeRealPerson, randomCivilian, beachReady = () => true, keepOut = () => false } = opts;
   const C = CITY_SIZE;
   const obstacles = []; // {x, z, hw, hd} boxes cars can't drive through
   const trees = [];     // {x, z, r}
@@ -502,7 +502,7 @@ export function createOutskirts(THREE, scene, opts) {
   const umbrellaSpots = [];
   for (let i = 0; i < 26; i++) {
     const x = rand(-320, 320), z = rand(-345, -290);
-    if (Math.abs(x - PIER_X) < 8 || Math.abs(x) < 10) continue;
+    if (Math.abs(x - PIER_X) < 8 || Math.abs(x) < 10 || keepOut(x, z)) continue;
     const col = pick(towelCols);
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.6, 6), white); pole.position.set(x, 1.3, z); scene.add(pole);
     const top = new THREE.Mesh(new THREE.ConeGeometry(1.8, 0.7, 12, 1, true), new THREE.MeshStandardMaterial({ color: col, roughness: 0.8, side: THREE.DoubleSide }));
@@ -664,6 +664,7 @@ export function createOutskirts(THREE, scene, opts) {
   function makeBeachPeople() {
     peopleMade = true;
     const add = (mode, x, z) => {
+      while (keepOut(x, z)) x += 8; // not in Carl's house
       const p = makeRealPerson(swimSpec());
       if (!p) return;
       p.group.position.set(x, 0, z);
@@ -695,7 +696,9 @@ export function createOutskirts(THREE, scene, opts) {
           b.p.play('Idle_Loop');
           if (b.wait <= 0) { b.target.set(b.home.x + rand(-30, 30), 0, rand(-352, -292)); b.wait = rand(2, 6); }
         } else {
-          g.position.x += dx / d * 1.2 * dt; g.position.z += dz / d * 1.2 * dt;
+          const nx = g.position.x + dx / d * 1.2 * dt, nz = g.position.z + dz / d * 1.2 * dt;
+          if (keepOut(nx, nz)) { b.target.set(b.home.x + rand(-30, 30), 0, rand(-352, -292)); continue; } // Carl's house is in the way: go somewhere else
+          g.position.x = nx; g.position.z = nz;
           g.rotation.y = Math.atan2(dx, dz);
           b.p.play('Walk_Loop');
         }
@@ -729,5 +732,5 @@ export function createOutskirts(THREE, scene, opts) {
   const bodies = () => beachPeople.filter(b => b.mode !== 'swim' && b.p.group.visible).map(b => b.p.group);
   const floorY = (x, z) => seaFloorY(x, z, SHORE_Z);
   const overPier = (x, z) => Math.abs(x - PIER_X) < 4 && z > PIER_Z1 - 0.5;
-  return { floorY, overPier, sea: sea3d, SEA_Y, carBlocked, clampHero, inWater, mapShapes, parkedSpots, update, bodies, mudAt, mudPoolAt, showerAt, showers, muds, SHORE_Z, PIER_X, PIER_Y };
+  return { floorY, overPier, sea: sea3d, SEA_Y, carBlocked, clampHero, inWater, mapShapes, obstacles, parkedSpots, update, bodies, mudAt, mudPoolAt, showerAt, showers, muds, SHORE_Z, PIER_X, PIER_Y };
 }

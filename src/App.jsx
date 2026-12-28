@@ -11,6 +11,7 @@ import { createStory, MISSIONS, normalizeProgress } from './story.js';
 import { createNami } from './nami.js';
 import { footprintTexture } from './mud.js';
 import { makeCabin, CABIN } from './cabin.js';
+import { createHouse, onHousePlot } from './house.js';
 import { PERKS, perkById, normalizePerks, clock as clockText } from './perks.js';
 import { createSky, useRichColours, HAZE, WATER } from './sky.js';
 import { loadCarModels, dressCar, randomCarKind } from './cars.js';
@@ -59,6 +60,7 @@ export default function SkylineSwingerMobile() {
   const zipRef = useRef(null);
   const carRef = useRef(null); // { toggle() } get in / out of a car
   const [carUi, setCarUi] = useState(null); // 'near' | 'drive' | null
+  const [homeUi, setHomeUi] = useState(null); // what the WEB button does while Carl is in his house
   const [swimUi, setSwimUi] = useState(null); // { air: 0-100, under } while Carl swims
   const [kissUi, setKissUi] = useState(false); // Nami is right next to Carl
   const zoomRef = useRef(null); // { by(f), scope() } from the game loop
@@ -805,7 +807,9 @@ export default function SkylineSwingerMobile() {
     }
     // is there a building at street level here (with a margin)?
     // Countryside + farms (north), beach + sea (south): see outskirts.js
-    const outskirts = createOutskirts(THREE, scene, { CITY_SIZE, addRoofBox, peopleReady, makeRealPerson, randomCivilian, beachReady: beachLoaded });
+    const outskirts = createOutskirts(THREE, scene, { CITY_SIZE, addRoofBox, peopleReady, makeRealPerson, randomCivilian, beachReady: beachLoaded, keepOut: onHousePlot });
+    // Carl's beach mansion (house.js)
+    const house = createHouse(THREE, scene, { addRoofBox, obstacles: outskirts.obstacles, mapShapes: outskirts.mapShapes, buildHero, OUTFITS, envTex: skyKit.envTex });
     const cabins = []; // toilet cabins (cabin.js)
     // toilet cabins: near the start, at the top of the beach, and by the farms
     for (const tries of [[[-9, -13]], [36, 42, 48, 54, 60, -60, -66, -72].map(x => [x, -284]), [[-128, 405], [-120, 400], [-110, 405], [-100, 410], [-90, 405]]]) {
@@ -897,6 +901,9 @@ export default function SkylineSwingerMobile() {
       addParkedCar(sp.x, sp.z, sp.heading, carColors[Math.floor(Math.random() * carColors.length)]);
       if (sp.kind) cars[cars.length - 1].userData.kindWanted = sp.kind;
     }
+    addParkedCar(house.garage.x, house.garage.z, 0, 0x2255cc); // always one waiting at home (updateHouse)
+    const homeCar = cars[cars.length - 1];
+    homeCar.userData.kindWanted = 'supercar';
     for (let i = 0, made = 0; i < 400 && made < 18; i++) {
       const x = (Math.random() - 0.5) * CITY_SIZE * 1.7, z = (Math.random() - 0.5) * CITY_SIZE * 1.7;
       if (streetBlocked(x, z, 3.2) || cars.some(c => Math.hypot(c.position.x - x, c.position.z - z) < 8)) continue;
@@ -1889,8 +1896,9 @@ export default function SkylineSwingerMobile() {
       osc.start(t0);
       osc.stop(t0 + duration + 0.02);
     }
-    function playNoise({ duration = 0.2, gain = 0.25, filterFreq = 800 }) {
+    function playNoise({ duration = 0.2, gain = 0.25, filterFreq = 800, delay = 0 }) {
       if (!audioCtx) return;
+      const t0 = audioCtx.currentTime + delay;
       const bufferSize = Math.max(1, Math.floor(audioCtx.sampleRate * duration));
       const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
       const data = buffer.getChannelData(0);
@@ -1901,10 +1909,10 @@ export default function SkylineSwingerMobile() {
       filter.type = 'lowpass';
       filter.frequency.value = filterFreq;
       const g = audioCtx.createGain();
-      g.gain.setValueAtTime(gain, audioCtx.currentTime);
-      g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + duration);
+      g.gain.setValueAtTime(gain, t0);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
       src.connect(filter).connect(g).connect(audioCtx.destination);
-      src.start();
+      src.start(t0);
     }
     function sfxSwing() { playTone({ freq: 260, freqEnd: 640, duration: 0.16, type: 'sine', gain: 0.14 }); }
     function sfxRelease() { playTone({ freq: 500, freqEnd: 340, duration: 0.1, type: 'sine', gain: 0.08 }); }
@@ -2179,7 +2187,7 @@ export default function SkylineSwingerMobile() {
       return null;
     }
     function startZip() {
-      if (insideBuilding || zip || story.inCutscene || driving || loo || (swim && swim.depth > 0.5)) return;
+      if (insideBuilding || zip || story.inCutscene || driving || loo || sleeping || homeIn || (swim && swim.depth > 0.5)) return;
       setScope(false);
       const target = findZipTarget();
       if (!target) { showMsg('Nothing to zip to — look at a building!', 1200); return; }
@@ -2277,6 +2285,10 @@ export default function SkylineSwingerMobile() {
     // the roof instead.
     const HERO_R = 0.5;
     function collideWalls() {
+      if (house.inside(hero.position) && hero.position.y > 3.55) { // the ceiling at home
+        hero.position.y = 3.55;
+        if (heroVelocity.y > 0) heroVelocity.y = 0;
+      }
       const feet = hero.position.y - 1.5;
       lastWall = null;
       for (const list of [buildings, roofParts]) for (const b of list) {
@@ -2350,7 +2362,11 @@ export default function SkylineSwingerMobile() {
     }
     let air = 1, diveHeld = false, swimTipShown = false, swimUiLast = '';
     function sfxSplash(big) { playNoise({ duration: big ? 0.5 : 0.25, gain: big ? 0.3 : 0.14, filterFreq: big ? 1500 : 1100 }); }
+    // one press = one web: after landing in the sea he must press WEB again
+    // (holding it used to splash in and out many times a second)
+    let webSpent = false, leapT = 0;
     function wantsSwim() {
+      if (leapT > 0 && isSwinging) return false;
       if (insideBuilding || driving || zip || wallRun) return false;
       const p = hero.position;
       if (outskirts.floorY(p.x, p.z) > (swim ? -1.0 : -1.15)) return false;
@@ -2359,6 +2375,7 @@ export default function SkylineSwingerMobile() {
     }
     function startSwim() {
       const vy = heroVelocity.y, hard = vy < -8 || isSwinging;
+      webSpent = webPressed;
       if (isSwinging) releaseSwing();
       swim = { clear: 2.3, rising: true, depth: Math.max(0, SWIM_TOP - hero.position.y), moving: false, forced: false, tilt: 0, bubbleT: 0.5, vy: Math.max(-7, Math.min(0, vy * 0.3)) };
       onGround = onGroundPrev = false;
@@ -2527,7 +2544,7 @@ export default function SkylineSwingerMobile() {
       if (!insideBuilding) {
         collideWalls();
         // pushing into a wall (or swinging into one) starts a wall run
-        const nearDoor = enterables.some(e => (Math.abs(e.doorPos.x - hero.position.x) < 3 && Math.abs(e.doorPos.z - hero.position.z) < 3 && hero.position.y < 4)
+        const nearDoor = house.atWalls(hero.position) || enterables.some(e => (Math.abs(e.doorPos.x - hero.position.x) < 3 && Math.abs(e.doorPos.z - hero.position.z) < 3 && hero.position.y < 4)
           || (Math.abs(e.hutDoorPos.x - hero.position.x) < 2.5 && Math.abs(e.hutDoorPos.z - hero.position.z) < 2.5 && Math.abs(e.hutDoorPos.y - hero.position.y) < 2));
         if (lastWall && !wallRun && wallCd <= 0 && !nearDoor) {
           const into = -(moveX * lastWall.nx + moveZ * lastWall.nz);
@@ -2663,7 +2680,7 @@ export default function SkylineSwingerMobile() {
         camera.updateProjectionMatrix();
         return;
       }
-      const camDist = debugCamDist || (insideBuilding ? 5 : driving ? 9.5 : isSwinging ? 8.5 : 5.5) * (insideBuilding ? Math.min(1, zoomLevel) : zoomLevel);
+      const camDist = debugCamDist || (insideBuilding ? 5 : homeIn ? 4.6 : driving ? 9.5 : isSwinging ? 8.5 : 5.5) * (insideBuilding || homeIn ? Math.min(1, zoomLevel) : zoomLevel);
       const offset = new THREE.Vector3(
         Math.sin(yaw) * Math.cos(pitch),
         Math.sin(pitch) + 0.35,
@@ -2716,13 +2733,14 @@ export default function SkylineSwingerMobile() {
         else finalPos.y = Math.max(finalPos.y, 0.75);
         finalPos.y = Math.max(finalPos.y, outskirts.floorY(finalPos.x, finalPos.z) + 0.5);
       } else if (!insideBuilding && finalPos.y < 0.6 && outskirts.inWater(finalPos.x, finalPos.z)) finalPos.y = 0.6; // wading
-      if (insideBuilding) {
+      const camWalls = insideBuilding ? insideBuilding.camBlockers : Math.hypot(hero.position.x - house.x, hero.position.z - house.z) < 45 ? house.camBlockers : null;
+      if (camWalls) {
         // keep the camera on the hero's side of walls, floors and ceilings
         const toCam = finalPos.clone().sub(camLookAt);
         const dist = toCam.length();
         camRay.set(camLookAt, toCam.normalize());
         camRay.far = dist;
-        const hit = camRay.intersectObjects(insideBuilding.camBlockers, false)[0];
+        const hit = camRay.intersectObjects(camWalls, false)[0];
         if (hit) finalPos.copy(camLookAt).addScaledVector(toCam, Math.max(0.3, hit.distance - 0.35));
       }
       camera.position.copy(finalPos);
@@ -2870,6 +2888,120 @@ export default function SkylineSwingerMobile() {
         spawnBurst(hero.position.clone(), 0xffffff, 12, { speed: 3, life: 0.6, size: 0.3, gravity: 2 });
         showering = null;
         showerCd = 2;
+      }
+    }
+    // ---------- At home (house.js) ----------
+    // In his house the WEB button is a USE button: bed, TV, fridge, suits.
+    let homeIn = false, homeLabel = null, homeCd = 0, sleeping = null, homeSaid = false, homeSuits = '';
+    const homeSpot = () => {
+      let best = null, bd = 1;
+      for (const s of house.spots) {
+        const d = Math.hypot(hero.position.x - s.x, hero.position.z - s.z) / s.r;
+        if (d < bd) { bd = d; best = s; }
+      }
+      return best;
+    };
+    function useAtHome() {
+      if (homeCd > 0 || sleeping || showering || loo || nami.kissing) return;
+      homeCd = 0.4;
+      const s = homeSpot();
+      if (!s) { showMsg('Walk up to the bed, the TV, the fridge or a suit', 1800); return; }
+      if (s.id === 'bed') {
+        sleeping = { t: 0, z: 0 };
+        heroVelocity.set(0, 0, 0);
+        showMsg('😴 Good night, Carl...', 2200);
+      } else if (s.id === 'tv') {
+        const ch = house.nextChannel();
+        playTone({ freq: ch ? 700 + ch * 120 : 420, freqEnd: ch ? 900 + ch * 120 : 180, duration: 0.12, type: 'square', gain: 0.05 });
+        showMsg(['TV off', '📺 Skyline News', '📺 Cooking with Captain Crab', '📺 Funny Fish'][ch], 1400);
+      } else if (s.id === 'fridge') {
+        house.openFridge();
+        if (playerHealth >= 99.5) { showMsg("Carl is full! He's saving the snacks for later", 1600); return; }
+        homeCd = 1.6;
+        playerHealth = Math.min(100, playerHealth + 25);
+        setHealth(playerHealth);
+        for (let i = 0; i < 3; i++) playNoise({ duration: 0.09, gain: 0.16, filterFreq: 1800, delay: i * 0.2 });
+        playTone({ freq: 660, freqEnd: 990, duration: 0.25, type: 'triangle', gain: 0.12, delay: 0.6 });
+        spawnBurst(hero.position.clone(), 0x7dff9a, 14, { speed: 3, life: 0.6, size: 0.35, gravity: -4 });
+        showMsg('🍎 Munch munch! +25 health', 1400);
+      } else {
+        const o = s.suit, sv = saveRef.current;
+        if (o.unlock && !sv.unlocked.includes(o.id)) { showMsg(`🔒 ${o.name}: ${o.unlock.text}`, 2200); return; }
+        if (sv.outfit === o.id) { showMsg(`Carl is already wearing the ${o.name}`, 1400); return; }
+        setSave(v => ({ ...v, outfit: o.id }));
+        spawnBurst(hero.position.clone(), 0xffffff, 18, { speed: 4, life: 0.6, size: 0.35, gravity: 0 });
+        playTone({ freq: 440, freqEnd: 1320, duration: 0.3, type: 'triangle', gain: 0.12 });
+        showMsg(`👕 ${o.name}!`, 1400);
+      }
+    }
+    // lying on his back, head on the pillow (west)
+    const lieQuat = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 0, -1), new THREE.Vector3(-1, 0, 0), new THREE.Vector3(0, 1, 0)));
+    const EXPOSURE = renderer.toneMappingExposure;
+    function wakeUp() {
+      if (!sleeping) return;
+      sleeping = null;
+      renderer.toneMappingExposure = EXPOSURE;
+      hero.rotation.set(0, Math.PI / 2, 0);
+      hero.position.set(house.bed.outX, 1.5, house.bed.outZ);
+      camInit = false;
+    }
+    function updateHouse(dt, t) {
+      homeCd = Math.max(0, homeCd - dt);
+      house.update(dt, t, hero.position, homeCar.position, camera.position);
+      const now = !insideBuilding && !driving && house.inside(hero.position);
+      if (now !== homeIn) {
+        homeIn = now;
+        if (now) {
+          if (isSwinging) releaseSwing();
+          setScope(false);
+          if (!homeSaid) { homeSaid = true; showMsg('🏠 Home sweet home!', 2200); }
+        }
+        if (!insideBuilding) interiorLights.forEach((l, i) => {
+          l.intensity = now ? 0.9 : 0;
+          l.color.setHex(0xfff1dc);
+          if (now) l.position.copy(house.lights[i]); else l.position.set(4000, -500, 0);
+        });
+      }
+      const sv = saveRef.current, key = sv.outfit + sv.unlocked.join();
+      if (key !== homeSuits) { homeSuits = key; house.showSuits(o => !o.unlock || sv.unlocked.includes(o.id), sv.outfit); }
+      const spot = homeIn && !sleeping ? homeSpot() : null;
+      const label = homeIn ? (spot ? spot.label : 'USE') : null;
+      if (label !== homeLabel) { homeLabel = label; setHomeUi(label); }
+      if (!sleeping && !driving) house.pushOut(hero.position, 0.45);
+      // a car is always waiting at home: if his was left far away, it's back when he's not looking
+      const gx = house.garage.x, gz = house.garage.z, far = (p) => Math.hypot(p.x - gx, p.z - gz) > 70;
+      if (!(driving && driving.car === homeCar) && far(homeCar.position) && far(hero.position)
+        && Math.hypot(homeCar.position.x - hero.position.x, homeCar.position.z - hero.position.z) > 70) {
+        homeCar.position.set(gx, 0.02, gz);
+        homeCar.rotation.set(0, 0, 0);
+        Object.assign(homeCar.userData, { heading: 0, speed: 0, parked: true });
+      }
+      if (house.inPool(hero.position) && Math.hypot(heroVelocity.x, heroVelocity.z) > 1 && Math.random() < dt * 12) {
+        spawnBurst(new THREE.Vector3(hero.position.x, house.poolY + 0.1, hero.position.z), 0xe8f6ff, 3, { speed: 2.5, life: 0.5, gravity: -14, size: 0.35 });
+        if (Math.random() < 0.3) playNoise({ duration: 0.2, gain: 0.08, filterFreq: 1200 });
+      }
+      if (sleeping) {
+        const S = sleeping;
+        S.t += dt;
+        heroVelocity.set(0, 0, 0);
+        hero.quaternion.copy(lieQuat);
+        hero.position.set(house.bed.x, house.bed.y, house.bed.z);
+        yaw += angDiff(Math.PI / 2, yaw) * Math.min(1, dt * 4); // look from the foot of the bed
+        const night = Math.max(0, Math.min(1, (S.t - 0.6) / 1.2, (5.6 - S.t) / 0.8));
+        renderer.toneMappingExposure = EXPOSURE * (1 - 0.85 * night);
+        S.z -= dt;
+        if (S.z <= 0 && S.t > 1.2 && S.t < 4.8) {
+          S.z = 1.1;
+          playTone({ freq: 95, freqEnd: 140, duration: 0.5, type: 'sawtooth', gain: 0.035 }); // a little snore
+          showMsg('💤 Zzz...', 900);
+        }
+        if (S.t > 5.6) {
+          wakeUp();
+          playerHealth = 100;
+          setHealth(100);
+          showMsg('☀️ Good morning! Full health', 2200);
+          [523, 659, 784].forEach((f, i) => playTone({ freq: f, duration: 0.2, type: 'triangle', gain: 0.1, delay: i * 0.12 }));
+        }
       }
     }
     // ---------- Bathroom break ----------
@@ -3310,9 +3442,10 @@ export default function SkylineSwingerMobile() {
         ctx.fillText('💀', r + px, r + py);
       }
       // story mission target
+      const homeMark = [{ x: house.x, z: house.z, icon: '🏠' }];
       const looMarks = cabins.filter(c => Math.hypot(c.x - hx, c.z - hz) < MAP_RANGE * 0.9).map(c => ({ x: c.x, z: c.z, icon: '🚽' })); // only when close by
       const showerMarks = dirt > 0.2 ? outskirts.showers.map(sh => ({ x: sh.x, z: sh.z, icon: '🚿' })) : [];
-      for (const m of [...story.markers, ...nami.markers, ...looMarks, ...showerMarks]) {
+      for (const m of [...story.markers, ...nami.markers, ...homeMark, ...looMarks, ...showerMarks]) {
         let px = ((m.x - hx) * cy - (m.z - hz) * sy) * sc, py = ((m.x - hx) * sy + (m.z - hz) * cy) * sc;
         const d = Math.hypot(px, py), lim = r - 9;
         if (d > lim) { px = px / d * lim; py = py / d * lim; }
@@ -3419,7 +3552,7 @@ export default function SkylineSwingerMobile() {
       hero.add(senseGroup);
     }
     function doDodge() {
-      if (dodgeCooldown > 0 || insideBuilding || driving || swim || loo) return;
+      if (dodgeCooldown > 0 || insideBuilding || driving || swim || loo || sleeping) return;
       const side = joystick.active ? joystick.x : keyAxis().x || (Math.random() < 0.5 ? -1 : 1);
       let dir = bosses.dodgeDir(side) || story.dodgeDir(side);
       if (!dir) {
@@ -3523,7 +3656,7 @@ export default function SkylineSwingerMobile() {
       return best;
     }
     function canUseCar() {
-      return !insideBuilding && !isSwinging && !zip && !wallRun && !story.inCutscene && !focus.focusing && !loo;
+      return !insideBuilding && !isSwinging && !zip && !wallRun && !story.inCutscene && !focus.focusing && !loo && !sleeping;
     }
     function startEngine() {
       if (!audioCtx) return null;
@@ -3732,6 +3865,7 @@ export default function SkylineSwingerMobile() {
       if (story.inCutscene) {
         endSwim();
         endLoo();
+        wakeUp();
         // movie scene: the story drives the camera; the hero and enemies wait
         if (driving) getOutOfCar();
         focus.interrupt();
@@ -3748,7 +3882,20 @@ export default function SkylineSwingerMobile() {
       updateDodge(dt, t);
       if (invincibleT > 0) invincibleT -= dt;
       if (attackCooldownT > 0) attackCooldownT -= dt;
-      if (webPressed && !isSwinging && !insideBuilding && !driving && !loo && !(swim && swim.depth > 0.5)) { endSwim(); startSwing(); }
+      if (webPressed && homeIn && !driving) { webPressed = false; useAtHome(); } // WEB is USE at home
+      if (webPressed && !isSwinging && !insideBuilding && !driving && !loo && !sleeping && !webSpent && !(swim && swim.depth > 0.5)) {
+        const fromSea = !!swim;
+        endSwim();
+        startSwing();
+        if (fromSea) { // the web pulls him up out of the water
+          leapT = 0.9;
+          hero.position.y = Math.max(hero.position.y, SWIM_TOP + 0.1);
+          heroVelocity.y = 12;
+          sfxSplash(true);
+        }
+      }
+      if (!webPressed) webSpent = false;
+      leapT = Math.max(0, leapT - dt);
       if (swim) fightRequested = false; // FIGHT is DIVE in the sea
       if (fightRequested && driving) { fightRequested = false; sfxHorn(); }
       if (fightRequested) {
@@ -3762,9 +3909,9 @@ export default function SkylineSwingerMobile() {
         }
       }
       if (driving) updateDriving(dt, t);
-      else if (nami.kissing || showering || loo) { heroVelocity.set(0, 0, 0); isSwinging = false; } // Carl stands still for the kiss / shower
+      else if (nami.kissing || showering || loo || sleeping) { heroVelocity.set(0, 0, 0); isSwinging = false; } // Carl stands still for the kiss / shower
       else updateHero(dt, t);
-      const kissable = nami.canKiss() && !showering && !loo;
+      const kissable = nami.canKiss() && !showering && !loo && !sleeping;
       if (kissable !== kissUiLast) { kissUiLast = kissable; setKissUi(kissable); }
       updateFocus(dt, t);
       realHero.update(dt, driving ? { mode: 'idle', speed: 0, anchor: null } : { ...heroAnimState(), breath: focus.ring });
@@ -3787,6 +3934,7 @@ export default function SkylineSwingerMobile() {
       separateBodies(nami, nami.kissing);
       updateDirt(dt);
       updateLoo(dt);
+      updateHouse(dt, t);
       updateWaterSplash(dt);
       // the sun (and its shadow box) follows the hero so shadows work out of town too
       skyKit.aimSun(sun, hero.position);
@@ -3949,7 +4097,7 @@ export default function SkylineSwingerMobile() {
       if (k === 'r') startZip();
       if (k === 'b') setScope(!scope);
       if (k === 'g' || k === 'enter') toggleCar();
-      if (k === 'k' && !showering && !loo) nami.kiss();
+      if (k === 'k' && !showering && !loo && !sleeping) nami.kiss();
       if (k === 'c') focus.press(true);
       if (k === '1') focus.spend('swing');
       if (k === '2') focus.spend('shield');
@@ -4055,7 +4203,7 @@ export default function SkylineSwingerMobile() {
         web: (on) => { webPressed = on; if (!on) releaseSwing(); },
         get wallRun() { return wallRun; },
         get swim() { return swim; }, get air() { return air; }, get save() { return saveRef.current; }, setAir: (v) => { air = v; }, dive: (on) => { diveHeld = on; }, up: (on) => { jumpPressed = on; },
-        cabins, get loo() { return loo; },
+        cabins, get loo() { return loo; }, house, homeCar, get homeIn() { return homeIn; }, get sleeping() { return sleeping; }, useAtHome: () => useAtHome(),
         view: (p, l) => { debugView = p ? [p, l] : null; }, skyKit, renderer, sun, hemi,
         camDist: (d) => { debugCamDist = d; },
         get zoomLevel() { return zoomLevel; },
@@ -4306,7 +4454,7 @@ export default function SkylineSwingerMobile() {
             color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center',
             fontSize: 14, fontWeight: 'bold', userSelect: 'none'
           }}>
-            {indoors ? 'USE' : 'WEB'}
+            {indoors ? 'USE' : homeUi || 'WEB'}
           </div>
 
           {/* Fight button */}
