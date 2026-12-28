@@ -2285,10 +2285,8 @@ export default function SkylineSwingerMobile() {
     // the roof instead.
     const HERO_R = 0.5;
     function collideWalls() {
-      if (house.inside(hero.position) && hero.position.y > 3.55) { // the ceiling at home
-        hero.position.y = 3.55;
-        if (heroVelocity.y > 0) heroVelocity.y = 0;
-      }
+      house.catchOnRoof(hero.position);
+      if (house.inside(hero.position)) { lastWall = null; return; } // house.walk does the walls at home
       const feet = hero.position.y - 1.5;
       lastWall = null;
       for (const list of [buildings, roofParts]) for (const b of list) {
@@ -2313,6 +2311,7 @@ export default function SkylineSwingerMobile() {
     }
 
     function checkGround() {
+      if (house.inside(hero.position)) { onGround = house.walk(hero.position, heroVelocity, onGroundPrev); return; }
       const base = 1.5 + outskirts.floorY(hero.position.x, hero.position.z); // the sea floor slopes down
       onGround = hero.position.y <= base + 0.0001;
       for (const list of [buildings, roofParts]) for (const b of list) {
@@ -2892,8 +2891,9 @@ export default function SkylineSwingerMobile() {
     }
     // ---------- At home (house.js) ----------
     // In his house the WEB button is a USE button: bed, TV, fridge, suits.
-    let homeIn = false, homeLabel = null, homeCd = 0, sleeping = null, homeSaid = false, homeSuits = '';
+    let homeIn = false, homeUp = false, homeLabel = null, homeCd = 0, sleeping = null, homeSaid = false, homeSuits = '';
     const homeSpot = () => {
+      if (house.upstairs(hero.position)) return null;
       let best = null, bd = 1;
       for (const s of house.spots) {
         const d = Math.hypot(hero.position.x - s.x, hero.position.z - s.z) / s.r;
@@ -2905,7 +2905,7 @@ export default function SkylineSwingerMobile() {
       if (homeCd > 0 || sleeping || showering || loo || nami.kissing) return;
       homeCd = 0.4;
       const s = homeSpot();
-      if (!s) { showMsg('Walk up to the bed, the TV, the fridge or a suit', 1800); return; }
+      if (!s) { showMsg(house.upstairs(hero.position) ? 'What a view! The bed, TV, fridge and suits are downstairs' : 'Walk up to the bed, the TV, the fridge or a suit', 1800); return; }
       if (s.id === 'bed') {
         sleeping = { t: 0, z: 0 };
         heroVelocity.set(0, 0, 0);
@@ -2949,6 +2949,8 @@ export default function SkylineSwingerMobile() {
       homeCd = Math.max(0, homeCd - dt);
       house.update(dt, t, hero.position, homeCar.position, camera.position);
       const now = !insideBuilding && !driving && house.inside(hero.position);
+      const up = now && house.upstairs(hero.position);
+      if (up !== homeUp) { homeUp = up; if (now && homeIn) interiorLights.forEach((l, i) => l.position.copy(house.lightsFor(up)[i])); }
       if (now !== homeIn) {
         homeIn = now;
         if (now) {
@@ -2959,7 +2961,7 @@ export default function SkylineSwingerMobile() {
         if (!insideBuilding) interiorLights.forEach((l, i) => {
           l.intensity = now ? 0.9 : 0;
           l.color.setHex(0xfff1dc);
-          if (now) l.position.copy(house.lights[i]); else l.position.set(4000, -500, 0);
+          if (now) l.position.copy(house.lightsFor(up)[i]); else l.position.set(4000, -500, 0);
         });
       }
       const sv = saveRef.current, key = sv.outfit + sv.unlocked.join();
@@ -3468,7 +3470,7 @@ export default function SkylineSwingerMobile() {
     function updateHeroShadow() {
       const groundY = insideBuilding
         ? interiorGroundBelow(insideBuilding, hero.position.x, hero.position.y, hero.position.z)
-        : getGroundHeightBelow(hero.position.x, hero.position.y, hero.position.z);
+        : homeIn ? house.groundAt(hero.position) : getGroundHeightBelow(hero.position.x, hero.position.y, hero.position.z);
       heroShadow.position.set(hero.position.x, groundY + 0.03, hero.position.z);
       const feetY = hero.position.y - 1.5;
       const diff = Math.max(0, feetY - groundY);
