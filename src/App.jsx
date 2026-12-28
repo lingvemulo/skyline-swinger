@@ -10,6 +10,7 @@ import { mountChat } from './chat/chat-ui.js';
 import { createStory, MISSIONS, normalizeProgress } from './story.js';
 import { createNami } from './nami.js';
 import { footprintTexture } from './mud.js';
+import { PERKS, perkById, normalizePerks, clock as clockText } from './perks.js';
 import { createSky, useRichColours, HAZE, WATER } from './sky.js';
 import { loadCarModels, dressCar, randomCarKind } from './cars.js';
 import { createOutskirts } from './outskirts.js';
@@ -87,7 +88,7 @@ export default function SkylineSwingerMobile() {
   };
   const [save, setSave] = useState(() => {
     const s0 = loadSave();
-    return { outfit: s0.outfit || 'classic', mask: s0.mask !== false, unlocked: s0.unlocked || [], bossesBeaten: s0.bossesBeaten || [], story: normalizeProgress(s0.story), storyOn: s0.storyOn !== false };
+    return { outfit: s0.outfit || 'classic', mask: s0.mask !== false, unlocked: s0.unlocked || [], bossesBeaten: s0.bossesBeaten || [], story: normalizeProgress(s0.story), storyOn: s0.storyOn !== false, perks: normalizePerks(s0.perks) };
   });
   const [wardrobeOpen, setWardrobeOpen] = useState(false);
   // Full screen: real Fullscreen API where the browser has it (iPad, Android,
@@ -139,6 +140,7 @@ export default function SkylineSwingerMobile() {
   const [storyUi, setStoryUi] = useState({ cut: null, call: null, hud: null, result: null, banner: null });
   const [storyHud, setStoryHud] = useState(null); // story fight health bar (e.g. Shadow Ninja)
   const [storyOpen, setStoryOpen] = useState(false);
+  const [perksOpen, setPerksOpen] = useState(false);
   const storyRef = useRef(null);
   const namiRef = useRef(null);
   const [namiUi, setNamiUi] = useState({ call: null, chat: null });
@@ -2317,6 +2319,25 @@ export default function SkylineSwingerMobile() {
     const SWIM_TOP = 1.8;      // hero.position.y while swimming on the surface
     const AIR_SECS = 30;
     let swim = null;           // { depth, moving, forced, tilt, bubbleT }
+    // Big Lungs perk: time under water adds up over all dives (saved every few
+    // seconds and whenever he comes up)
+    let diveUnsaved = 0;
+    const lungs = () => saveRef.current.perks.bigLungs;
+    function saveDiving() {
+      if (diveUnsaved <= 0 || lungs().owned) { diveUnsaved = 0; return; }
+      const perk = perkById('bigLungs'), before = lungs().progress, now = Math.min(perk.goal, before + diveUnsaved);
+      diveUnsaved = 0;
+      const owned = now >= perk.goal;
+      const next = { ...saveRef.current, perks: { ...saveRef.current.perks, bigLungs: { progress: now, owned, on: owned } } };
+      saveRef.current = next; // the game loop may read it again before React redraws
+      setSave(s => ({ ...s, perks: next.perks }));
+      if (owned) {
+        showMsg('🫁 New perk: BIG LUNGS! You can stay underwater forever', 5000);
+        [523, 659, 784, 1047].forEach((f, i) => playTone({ freq: f, duration: 0.22, type: 'triangle', gain: 0.13, delay: i * 0.12 }));
+      } else if (Math.floor(now / 60) > Math.floor(before / 60)) {
+        showMsg(`🫁 Big Lungs: ${clockText(now)} of ${clockText(perk.goal)} underwater`, 2500);
+      }
+    }
     let air = 1, diveHeld = false, swimTipShown = false, swimUiLast = '';
     function sfxSplash(big) { playNoise({ duration: big ? 0.5 : 0.25, gain: big ? 0.3 : 0.14, filterFreq: big ? 1500 : 1100 }); }
     function wantsSwim() {
@@ -2329,7 +2350,7 @@ export default function SkylineSwingerMobile() {
     function startSwim() {
       const vy = heroVelocity.y, hard = vy < -8 || isSwinging;
       if (isSwinging) releaseSwing();
-      swim = { rising: true, depth: Math.max(0, SWIM_TOP - hero.position.y), moving: false, forced: false, tilt: 0, bubbleT: 0.5, vy: Math.max(-7, Math.min(0, vy * 0.3)) };
+      swim = { clear: 2.3, rising: true, depth: Math.max(0, SWIM_TOP - hero.position.y), moving: false, forced: false, tilt: 0, bubbleT: 0.5, vy: Math.max(-7, Math.min(0, vy * 0.3)) };
       onGround = onGroundPrev = false;
       heroVelocity.y = 0;
       hero.rotation.z = 0;
@@ -2339,6 +2360,7 @@ export default function SkylineSwingerMobile() {
     }
     function endSwim() {
       if (!swim) return;
+      saveDiving();
       swim = null;
       diveHeld = false;
       heroRig.flip.rotation.x = 0;
@@ -2362,7 +2384,9 @@ export default function SkylineSwingerMobile() {
       heroVelocity.y = swim.vy;
       p.addScaledVector(heroVelocity, dt);
       collideWalls();
-      const low = outskirts.floorY(p.x, p.z) + 2.3; // belly just above the sand
+      // belly just above the sand while swimming; higher when he stops, because his legs hang down
+      swim.clear += ((swim.moving ? 2.3 : 3.5) - swim.clear) * Math.min(1, dt * 2.5);
+      const low = outskirts.floorY(p.x, p.z) + swim.clear;
       if (p.y < Math.min(low, SWIM_TOP)) { p.y += (Math.min(low, SWIM_TOP) - p.y) * Math.min(1, dt * 8); swim.vy = Math.max(0, swim.vy); }
       if (p.y > SWIM_TOP + 0.07) { p.y = SWIM_TOP + 0.07; swim.vy = Math.min(0, swim.vy); }
       const wasUnder = swim.depth > 0.5;
@@ -2372,8 +2396,10 @@ export default function SkylineSwingerMobile() {
         sfxSplash(false);
         spawnBurst(new THREE.Vector3(p.x, 0.45, p.z), 0xe8f6ff, 7, { speed: 3.5, life: 0.5, gravity: -14, size: 0.6 });
       }
+      if (lungs().on) { air = 1; swim.forced = false; }
       if (under) {
-        air = Math.max(0, air - dt / AIR_SECS);
+        if (!lungs().on) air = Math.max(0, air - dt / AIR_SECS);
+        if (!lungs().owned) { diveUnsaved += dt; if (diveUnsaved >= 5) saveDiving(); }
         swim.bubbleT -= dt;
         if (swim.bubbleT <= 0) {
           swim.bubbleT = 0.5 + Math.random() * 0.7;
@@ -2381,6 +2407,7 @@ export default function SkylineSwingerMobile() {
           spawnBurst(new THREE.Vector3(p.x + Math.sin(f) * 1.1, p.y - 1.2, p.z + Math.cos(f) * 1.1), 0xdff7ff, 3, { speed: 0.8, life: 1.3, gravity: 2.5, size: 0.35 });
         }
       } else {
+        if (diveUnsaved > 0) saveDiving();
         air = Math.min(1, air + dt / 3);
         if (air > 0.4) swim.forced = false; // a proper breath before he can dive again
       }
@@ -2397,7 +2424,7 @@ export default function SkylineSwingerMobile() {
       outskirts.clampHero(p);
     }
     function updateSwimUi() {
-      const ui = swim ? { air: Math.round(air * 50) * 2, under: swim.depth > 0.5 } : null;
+      const ui = swim ? { air: Math.round(air * 50) * 2, under: swim.depth > 0.5 && !lungs().on } : null;
       const key = ui ? `${ui.air}${ui.under}` : '';
       if (key !== swimUiLast) { swimUiLast = key; setSwimUi(ui); }
       if (!swim) air = 1;
@@ -3948,7 +3975,7 @@ export default function SkylineSwingerMobile() {
         zip: () => startZip(),
         web: (on) => { webPressed = on; if (!on) releaseSwing(); },
         get wallRun() { return wallRun; },
-        get swim() { return swim; }, get air() { return air; }, setAir: (v) => { air = v; }, dive: (on) => { diveHeld = on; }, up: (on) => { jumpPressed = on; },
+        get swim() { return swim; }, get air() { return air; }, get save() { return saveRef.current; }, setAir: (v) => { air = v; }, dive: (on) => { diveHeld = on; }, up: (on) => { jumpPressed = on; },
         view: (p, l) => { debugView = p ? [p, l] : null; }, skyKit, renderer, sun, hemi,
         camDist: (d) => { debugCamDist = d; },
         get zoomLevel() { return zoomLevel; },
@@ -4401,7 +4428,7 @@ export default function SkylineSwingerMobile() {
           )}
 
           {/* Wardrobe button + menu */}
-          <div ref={wardrobeBtnRef} onClick={() => { setWardrobeOpen(o => !o); setStoryOpen(false); }} style={{
+          <div ref={wardrobeBtnRef} onClick={() => { setWardrobeOpen(o => !o); setStoryOpen(false); setPerksOpen(false); }} style={{
             position: 'absolute', top: 46, left: 10, padding: '6px 12px', borderRadius: 18, cursor: 'pointer',
             background: 'rgba(0,0,0,0.45)', border: '2px solid rgba(255,255,255,0.35)', color: '#fff',
             fontSize: 13, fontWeight: 'bold', userSelect: 'none'
@@ -4497,7 +4524,7 @@ export default function SkylineSwingerMobile() {
 
 
           {/* ---------- Story mode ---------- */}
-          <div data-ui onClick={() => { setStoryOpen(o => !o); setWardrobeOpen(false); }} style={{
+          <div data-ui onClick={() => { setStoryOpen(o => !o); setWardrobeOpen(false); setPerksOpen(false); }} style={{
             position: 'absolute', top: 46, left: 118, padding: '6px 12px', borderRadius: 18, cursor: 'pointer',
             background: 'rgba(0,0,0,0.45)', border: '2px solid rgba(255,210,63,0.7)', color: '#ffd23f',
             fontSize: 13, fontWeight: 'bold', userSelect: 'none'
@@ -4511,6 +4538,53 @@ export default function SkylineSwingerMobile() {
           }}>
             💕 NAMI
           </div>
+          {/* Perks: special powers, earned by playing */}
+          <div data-ui onClick={() => { setPerksOpen(o => !o); setStoryOpen(false); setWardrobeOpen(false); }} style={{
+            position: 'absolute', ...(window.innerWidth < 600 ? { top: 84, left: 10 } : { top: 46, left: 312 }), padding: '6px 12px', borderRadius: 18, cursor: 'pointer',
+            background: 'rgba(0,0,0,0.45)', border: '2px solid rgba(94,242,255,0.75)', color: '#8ff6ff',
+            fontSize: 13, fontWeight: 'bold', userSelect: 'none'
+          }}>
+            ⭐ PERKS
+          </div>
+          {perksOpen && (
+            <div data-ui style={{
+              position: 'absolute', top: 86, left: 10, width: 300, maxHeight: 'calc(100% - 110px)', overflowY: 'auto',
+              background: 'rgba(14,20,32,0.95)', border: '2px solid rgba(94,242,255,0.5)', borderRadius: 14,
+              padding: 12, color: '#fff', zIndex: 40, userSelect: 'none'
+            }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                <b style={{ fontSize: 15, color: '#8ff6ff' }}>⭐ Perks</b>
+                <span onClick={() => setPerksOpen(false)} style={{ cursor: 'pointer', fontSize: 18, padding: '0 4px' }}>✕</span>
+              </div>
+              {PERKS.map(p => {
+                const st = save.perks[p.id];
+                return (
+                  <div key={p.id}
+                    onClick={() => st.owned && setSave(s => ({ ...s, perks: { ...s.perks, [p.id]: { ...s.perks[p.id], on: !s.perks[p.id].on } } }))}
+                    style={{ padding: '9px 10px', borderRadius: 10, cursor: st.owned ? 'pointer' : 'default', background: 'rgba(255,255,255,0.07)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontSize: 20 }}>{st.owned ? p.icon : '🔒'}</span>
+                      <b style={{ flex: 1, fontSize: 14 }}>{p.name}</b>
+                      {st.owned && (
+                        <span style={{ padding: '3px 12px', borderRadius: 12, fontSize: 12, fontWeight: 'bold', background: st.on ? '#22c55e' : 'rgba(255,255,255,0.18)' }}>
+                          {st.on ? 'ON' : 'OFF'}
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 12, opacity: 0.85, marginTop: 5 }}>{p.text}</div>
+                    {!st.owned && (
+                      <>
+                        <div style={{ fontSize: 11, opacity: 0.8, margin: '7px 0 4px' }}>{p.how}: {clockText(st.progress)} / {clockText(p.goal)}</div>
+                        <div style={{ height: 9, background: 'rgba(255,255,255,0.15)', borderRadius: 5, overflow: 'hidden' }}>
+                          <div style={{ width: `${(st.progress / p.goal) * 100}%`, height: '100%', background: 'linear-gradient(90deg,#38bdf8,#5ef2ff)' }} />
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
           {storyOpen && (
             <div data-ui style={{
               position: 'absolute', top: 86, left: 10, width: 300, maxHeight: 'calc(100% - 110px)', overflowY: 'auto',
@@ -4568,7 +4642,7 @@ export default function SkylineSwingerMobile() {
           )}
 
           {/* mission objective panel */}
-          {storyUi.hud && !storyOpen && !wardrobeOpen && (
+          {storyUi.hud && !storyOpen && !wardrobeOpen && !perksOpen && (
             <div data-ui style={{
               position: 'absolute', top: 86, left: 10, width: 230, color: '#fff', background: 'rgba(0,0,0,0.55)',
               border: '2px solid rgba(255,210,63,0.55)', borderRadius: 12, padding: '8px 10px', fontSize: 12, lineHeight: 1.35
