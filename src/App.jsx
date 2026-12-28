@@ -10,6 +10,7 @@ import { mountChat } from './chat/chat-ui.js';
 import { createStory, MISSIONS, normalizeProgress } from './story.js';
 import { createNami } from './nami.js';
 import { footprintTexture } from './mud.js';
+import { makeCabin, CABIN } from './cabin.js';
 import { PERKS, perkById, normalizePerks, clock as clockText } from './perks.js';
 import { createSky, useRichColours, HAZE, WATER } from './sky.js';
 import { loadCarModels, dressCar, randomCarKind } from './cars.js';
@@ -805,11 +806,20 @@ export default function SkylineSwingerMobile() {
     // is there a building at street level here (with a margin)?
     // Countryside + farms (north), beach + sea (south): see outskirts.js
     const outskirts = createOutskirts(THREE, scene, { CITY_SIZE, addRoofBox, peopleReady, makeRealPerson, randomCivilian, beachReady: beachLoaded });
+    const cabins = []; // toilet cabins (cabin.js)
+    // toilet cabins: near the start, at the top of the beach, and by the farms
+    for (const tries of [[[-9, -13]], [36, 42, 48, 54, 60, -60, -66, -72].map(x => [x, -284]), [[-128, 405], [-120, 400], [-110, 405], [-100, 410], [-90, 405]]]) {
+      const spot = tries.find(([x, z]) => Math.abs(z) < 250 || (!outskirts.carBlocked(x, z, 1.8) && !outskirts.parkedSpots.some(c => Math.hypot(c.x - x, c.z - z) < 9)));
+      if (!spot) continue;
+      cabins.push(makeCabin(THREE, scene, spot[0], spot[1]));
+      addRoofBox(spot[0], 0, spot[1], CABIN.W, CABIN.H, CABIN.D);
+    }
     // player = the hero's car: may leave the city (traffic stays inside)
     function streetBlocked(x, z, m, player = false) {
       if (Math.abs(x) > CITY_SIZE - 4 || Math.abs(z) > CITY_SIZE - 4) {
         if (!player || outskirts.carBlocked(x, z, m)) return true;
       }
+      for (const c of cabins) if (Math.abs(x - c.x) < 1.3 + m && Math.abs(z - c.z) < 1.3 + m) return true;
       for (const b of buildings) {
         const p = b.geometry.parameters;
         if (b.position.y - p.height / 2 > 1) continue; // raised things (helipad)
@@ -2169,7 +2179,7 @@ export default function SkylineSwingerMobile() {
       return null;
     }
     function startZip() {
-      if (insideBuilding || zip || story.inCutscene || driving || (swim && swim.depth > 0.5)) return;
+      if (insideBuilding || zip || story.inCutscene || driving || loo || (swim && swim.depth > 0.5)) return;
       setScope(false);
       const target = findZipTarget();
       if (!target) { showMsg('Nothing to zip to — look at a building!', 1200); return; }
@@ -2862,6 +2872,72 @@ export default function SkylineSwingerMobile() {
         showerCd = 2;
       }
     }
+    // ---------- Bathroom break ----------
+    // Walk up to a toilet cabin: Carl goes in, the door shuts, you only HEAR a
+    // silly tinkle and a flush, and he comes out relieved. Nothing is shown.
+    let loo = null, looReady = true;
+    const LOO_T = 7.6;
+    function endLoo() {
+      if (!loo) return;
+      const c = loo.c;
+      c.setDoor(0); c.setBusy(false); c.wobble(0);
+      hero.visible = true;
+      hero.rotation.set(0, 0, 0);
+      hero.position.set(c.x, 1.5, c.frontZ + 1.1);
+      camInit = false;
+      loo = null;
+    }
+    function updateLoo(dt) {
+      if (!loo) {
+        const near = !insideBuilding && !driving && !showering && !nami.kissing && cabins.find(c => c.atDoor(hero.position));
+        if (!near || !onGround) { if (!near) looReady = true; return; }
+        if (!looReady) return; // step away first before he goes again
+        looReady = false;
+        isSwinging = false;
+        loo = { c: near, t: 0, drop: 0, flushed: false, out: false, from: hero.position.clone() };
+      }
+      const L = loo, c = L.c;
+      L.t += dt;
+      const t = L.t;
+      heroVelocity.set(0, 0, 0);
+      yaw += angDiff(0, yaw) * Math.min(1, dt * 5); // look at the door
+      const step = (a, b) => Math.max(0, Math.min(1, (t - a) / (b - a)));
+      c.setDoor(t < 3 ? step(0, 0.4) - step(1.1, 1.5) : step(6, 6.4) - step(7.1, 7.5));
+      c.setBusy(t > 1.4 && t < 6.1);
+      if (t < 1.5) { // walks in
+        const k = step(0.3, 1.1);
+        hero.rotation.y = Math.PI;
+        hero.position.set(L.from.x + (c.x - L.from.x) * k, 1.5, L.from.z + (c.z - L.from.z) * k);
+      }
+      hero.visible = t < 1.5 || t > 6;
+      if (t > 1.9 && t < 4.4) {
+        L.drop -= dt;
+        if (L.drop <= 0) { // tinkle tinkle: tiny water notes
+          L.drop = 0.075;
+          const f = 1500 + Math.sin(t * 5) * 350 + Math.random() * 450;
+          playTone({ freq: f, freqEnd: f * 1.25, duration: 0.05, type: 'sine', gain: 0.045 });
+        }
+        if (!L.said) { L.said = true; showMsg('🎵 tinkle tinkle tinkle...', 2300); }
+      }
+      if (!L.flushed && t > 4.8) {
+        L.flushed = true;
+        showMsg('🚽 FLUSH!', 1100);
+        playNoise({ duration: 1.2, gain: 0.26, filterFreq: 900 });
+        playTone({ freq: 420, freqEnd: 90, duration: 1.1, type: 'sine', gain: 0.09 });
+      }
+      c.wobble(t > 4.8 && t < 5.8 ? Math.sin(t * 38) * 0.018 * (5.8 - t) : 0); // the whole cabin shakes
+      if (t > 6) { // comes out
+        const k = step(6.3, 7);
+        hero.rotation.y = 0;
+        hero.position.set(c.x, 1.5, c.z + (c.frontZ + 1.1 - c.z) * k);
+        if (!L.out && t > 6.4) {
+          L.out = true;
+          showMsg('😌 "Ahhh... much better!"', 2000);
+          playTone({ freq: 520, freqEnd: 260, duration: 0.6, type: 'triangle', gain: 0.1 });
+        }
+      }
+      if (t >= LOO_T) endLoo();
+    }
     function addDirt(v) { dirt = Math.min(1, dirt + v); }
     // muddy footprints: left in the mud and for a few steps after (muddy boots), fading away
     const prints = [], printGeo = new THREE.PlaneGeometry(0.32, 0.62);
@@ -3234,8 +3310,9 @@ export default function SkylineSwingerMobile() {
         ctx.fillText('💀', r + px, r + py);
       }
       // story mission target
+      const looMarks = cabins.filter(c => Math.hypot(c.x - hx, c.z - hz) < MAP_RANGE * 0.9).map(c => ({ x: c.x, z: c.z, icon: '🚽' })); // only when close by
       const showerMarks = dirt > 0.2 ? outskirts.showers.map(sh => ({ x: sh.x, z: sh.z, icon: '🚿' })) : [];
-      for (const m of [...story.markers, ...nami.markers, ...showerMarks]) {
+      for (const m of [...story.markers, ...nami.markers, ...looMarks, ...showerMarks]) {
         let px = ((m.x - hx) * cy - (m.z - hz) * sy) * sc, py = ((m.x - hx) * sy + (m.z - hz) * cy) * sc;
         const d = Math.hypot(px, py), lim = r - 9;
         if (d > lim) { px = px / d * lim; py = py / d * lim; }
@@ -3342,7 +3419,7 @@ export default function SkylineSwingerMobile() {
       hero.add(senseGroup);
     }
     function doDodge() {
-      if (dodgeCooldown > 0 || insideBuilding || driving || swim) return;
+      if (dodgeCooldown > 0 || insideBuilding || driving || swim || loo) return;
       const side = joystick.active ? joystick.x : keyAxis().x || (Math.random() < 0.5 ? -1 : 1);
       let dir = bosses.dodgeDir(side) || story.dodgeDir(side);
       if (!dir) {
@@ -3446,7 +3523,7 @@ export default function SkylineSwingerMobile() {
       return best;
     }
     function canUseCar() {
-      return !insideBuilding && !isSwinging && !zip && !wallRun && !story.inCutscene && !focus.focusing;
+      return !insideBuilding && !isSwinging && !zip && !wallRun && !story.inCutscene && !focus.focusing && !loo;
     }
     function startEngine() {
       if (!audioCtx) return null;
@@ -3654,6 +3731,7 @@ export default function SkylineSwingerMobile() {
       story.update(dt, t);
       if (story.inCutscene) {
         endSwim();
+        endLoo();
         // movie scene: the story drives the camera; the hero and enemies wait
         if (driving) getOutOfCar();
         focus.interrupt();
@@ -3670,7 +3748,7 @@ export default function SkylineSwingerMobile() {
       updateDodge(dt, t);
       if (invincibleT > 0) invincibleT -= dt;
       if (attackCooldownT > 0) attackCooldownT -= dt;
-      if (webPressed && !isSwinging && !insideBuilding && !driving && !(swim && swim.depth > 0.5)) { endSwim(); startSwing(); }
+      if (webPressed && !isSwinging && !insideBuilding && !driving && !loo && !(swim && swim.depth > 0.5)) { endSwim(); startSwing(); }
       if (swim) fightRequested = false; // FIGHT is DIVE in the sea
       if (fightRequested && driving) { fightRequested = false; sfxHorn(); }
       if (fightRequested) {
@@ -3684,9 +3762,9 @@ export default function SkylineSwingerMobile() {
         }
       }
       if (driving) updateDriving(dt, t);
-      else if (nami.kissing || showering) { heroVelocity.set(0, 0, 0); isSwinging = false; } // Carl stands still for the kiss / shower
+      else if (nami.kissing || showering || loo) { heroVelocity.set(0, 0, 0); isSwinging = false; } // Carl stands still for the kiss / shower
       else updateHero(dt, t);
-      const kissable = nami.canKiss() && !showering;
+      const kissable = nami.canKiss() && !showering && !loo;
       if (kissable !== kissUiLast) { kissUiLast = kissable; setKissUi(kissable); }
       updateFocus(dt, t);
       realHero.update(dt, driving ? { mode: 'idle', speed: 0, anchor: null } : { ...heroAnimState(), breath: focus.ring });
@@ -3708,6 +3786,7 @@ export default function SkylineSwingerMobile() {
       nami.update(dt, t);
       separateBodies(nami, nami.kissing);
       updateDirt(dt);
+      updateLoo(dt);
       updateWaterSplash(dt);
       // the sun (and its shadow box) follows the hero so shadows work out of town too
       skyKit.aimSun(sun, hero.position);
@@ -3870,7 +3949,7 @@ export default function SkylineSwingerMobile() {
       if (k === 'r') startZip();
       if (k === 'b') setScope(!scope);
       if (k === 'g' || k === 'enter') toggleCar();
-      if (k === 'k' && !showering) nami.kiss();
+      if (k === 'k' && !showering && !loo) nami.kiss();
       if (k === 'c') focus.press(true);
       if (k === '1') focus.spend('swing');
       if (k === '2') focus.spend('shield');
@@ -3976,6 +4055,7 @@ export default function SkylineSwingerMobile() {
         web: (on) => { webPressed = on; if (!on) releaseSwing(); },
         get wallRun() { return wallRun; },
         get swim() { return swim; }, get air() { return air; }, get save() { return saveRef.current; }, setAir: (v) => { air = v; }, dive: (on) => { diveHeld = on; }, up: (on) => { jumpPressed = on; },
+        cabins, get loo() { return loo; },
         view: (p, l) => { debugView = p ? [p, l] : null; }, skyKit, renderer, sun, hemi,
         camDist: (d) => { debugCamDist = d; },
         get zoomLevel() { return zoomLevel; },
