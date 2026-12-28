@@ -15,6 +15,7 @@ export const WORLD = { minX: -560, maxX: 560, minZ: -440, maxZ: 620 };
 const SHORE_Z = -360;  // sand ends / sea starts
 const SAND_Z = -262;   // city ground ends at -260
 
+import { skyEnvTex } from './surfaces.js';
 import { makeMudPuddle } from './mud.js';
 
 function rand(a, b) { return a + Math.random() * (b - a); }
@@ -25,6 +26,7 @@ function canvasTex(THREE, w, h, draw, repeat) {
   c.width = w; c.height = h;
   draw(c.getContext('2d'), w, h);
   const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   if (repeat) t.repeat.set(repeat[0], repeat[1]);
   t.anisotropy = 4;
@@ -384,18 +386,44 @@ export function createOutskirts(THREE, scene, opts) {
   scene.add(trunks, leaves, pines);
 
   // ---------- BEACH (south) ----------
-  const sand = flat(WORLD.maxX - WORLD.minX + 400, SAND_Z - SHORE_Z, new THREE.MeshStandardMaterial({ map: sandTex, roughness: 1 }), 0, 0.006, (SAND_Z + SHORE_Z) / 2 - 1);
+  const sand = flat(WORLD.maxX - WORLD.minX + 400, SAND_Z - SHORE_Z + 14, new THREE.MeshStandardMaterial({ map: sandTex, roughness: 1 }), 0, 0.006, (SAND_Z + SHORE_Z) / 2 - 8);
   mapShapes.push({ x: 0, z: (SAND_Z + SHORE_Z) / 2, w: 1400, d: SAND_Z - SHORE_Z, color: '#e2cb93' });
   // wet sand by the water
   flat(1520, 6, new THREE.MeshStandardMaterial({ color: 0xd9c08c, roughness: 0.5, transparent: true, opacity: 0.7 }), 0, 0.01, SHORE_Z + 2);
   // the sea
-  const seaMat = new THREE.MeshStandardMaterial({ map: waterTex, color: 0xbfe6ff, roughness: 0.15, metalness: 0.2, transparent: true, opacity: 0.9 });
+  // small waves: a bump map made from overlapping ripples (each one fits the
+  // tile exactly, so no seams); they break the sun's reflection into sparkles
+  const waveTex = canvasTex(THREE, 256, 256, (ctx, w, h) => {
+    const img = ctx.createImageData(w, h), rip = [];
+    for (let i = 0; i < 26; i++) {
+      const kx = Math.round(rand(-9, 9)), ky = Math.round(rand(2, 13)) * (Math.random() < 0.5 ? -1 : 1);
+      rip.push([kx, ky, rand(0, 6.28), 0.9 / Math.hypot(kx, ky)]);
+    }
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let sx = 0, sy = 0;
+      for (const [kx, ky, ph, a] of rip) {
+        const c = Math.cos((kx * x / w + ky * y / h) * Math.PI * 2 + ph) * a;
+        sx += c * kx; sy += c * ky;
+      }
+      const nx = -sx * 0.13, ny = sy * 0.13, l = Math.hypot(nx, ny, 1), i = (y * w + x) * 4;
+      img.data[i] = (nx / l * 0.5 + 0.5) * 255; img.data[i + 1] = (ny / l * 0.5 + 0.5) * 255;
+      img.data[i + 2] = (1 / l * 0.5 + 0.5) * 255; img.data[i + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+  }, [130, 60]);
+  waveTex.colorSpace = THREE.NoColorSpace;
+  waveTex.anisotropy = 4;
+  const seaMat = new THREE.MeshStandardMaterial({
+    map: waterTex, color: 0x8fd0e6, roughness: 0.12, metalness: 0.35, transparent: true, opacity: 0.93,
+    normalMap: waveTex, envMap: skyEnvTex(), envMapIntensity: 1,
+  });
   const sea = flat(3000, 1400, seaMat, 0, 0.32, SHORE_Z - 700);
   mapShapes.push({ x: 0, z: SHORE_Z - 300, w: 3000, d: 600, color: '#2f86b8' });
   // foam line that washes in and out
   const foam = flat(1520, 2.2, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6 }), 0, 0.34, SHORE_Z + 0.5);
   animated.push((dt, t) => {
     waterTex.offset.x = t * 0.004; waterTex.offset.y = t * 0.006;
+    waveTex.offset.set(t * 0.021, -t * 0.03);
     const w = Math.sin(t * 0.9);
     foam.position.z = SHORE_Z + 0.8 + w * 1.6;
     foam.material.opacity = 0.35 + 0.3 * (w * 0.5 + 0.5);

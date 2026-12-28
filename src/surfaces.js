@@ -18,6 +18,11 @@ export function setMetalEnv(envTex) {
   for (const m of metalMats) { m.envMap = envTex; m.needsUpdate = true; }
 }
 
+// Reflection map of the real sky, for things that live outdoors (cars, windows, sea)
+let skyEnv = null;
+export function skyEnvTex() { return skyEnv; }
+export function setSkyEnv(t) { skyEnv = t; }
+
 // ---- small value-noise helpers ----
 function makeNoise(seed) {
   const p = new Uint8Array(512);

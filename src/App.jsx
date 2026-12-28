@@ -3,13 +3,14 @@ import * as THREE from 'three';
 import { buildHero, OUTFITS } from './hero.js';
 import { loadRealHero } from './hero-real.js';
 import { loadPeople, peopleReady, makeRealPerson, randomCivilian, loadRocketbox, rocketboxCount, loadBeachPeople, mhCount, beachLoaded } from './people.js';
-import { metalMaterial, setMetalEnv } from './surfaces.js';
+import { metalMaterial, setMetalEnv, setSkyEnv } from './surfaces.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { createBosses, ARENA } from './bosses.js';
 import { mountChat } from './chat/chat-ui.js';
 import { createStory, MISSIONS, normalizeProgress } from './story.js';
 import { createNami } from './nami.js';
 import { footprintTexture } from './mud.js';
+import { createSky, useRichColours, HAZE } from './sky.js';
 import { loadCarModels, dressCar, randomCarKind } from './cars.js';
 import { createOutskirts } from './outskirts.js';
 import { createFocus, REWARDS, FOCUS_SEGMENTS } from './focus.js';
@@ -276,8 +277,8 @@ export default function SkylineSwingerMobile() {
 
     // ---------- Scene ----------
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x8ec9e8);
-    scene.fog = new THREE.Fog(0xbfe0f2, 110, 520);
+    scene.background = new THREE.Color(HAZE);
+    scene.fog = new THREE.Fog(HAZE, 130, 540);
 
     const camera = new THREE.PerspectiveCamera(72, mount.clientWidth / mount.clientHeight, 0.1, 1000);
     let renderer;
@@ -297,7 +298,7 @@ export default function SkylineSwingerMobile() {
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.outputEncoding = THREE.sRGBEncoding;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    useRichColours(THREE, renderer);
     renderer.toneMappingExposure = 1.05;
     mount.appendChild(renderer.domElement);
     // soft reflections for metal (robots, the Mech); only metal uses it
@@ -316,71 +317,23 @@ export default function SkylineSwingerMobile() {
       reportError('webgl', new Error('WebGL context lost (graphics chip gave up)'));
     });
 
-    // Gradient sky dome (vertex-colored) instead of a flat background color
-    const skyGeo = new THREE.SphereGeometry(480, 24, 16);
-    const skyColorsTop = new THREE.Color(0x2f6fb0);
-    const skyColorsHorizon = new THREE.Color(0xbfe0f2);
-    const skyColorsWarm = new THREE.Color(0xffdfb0);
-    const skyPos = skyGeo.attributes.position;
-    const skyColors = [];
-    for (let i = 0; i < skyPos.count; i++) {
-      const yNorm = THREE.MathUtils.clamp((skyPos.getY(i) / 480 + 1) / 2, 0, 1);
-      const c = skyColorsHorizon.clone().lerp(skyColorsTop, Math.pow(yNorm, 0.55));
-      // warm haze band near the horizon, like real atmospheric scattering
-      const warmFactor = Math.max(0, 1 - Math.abs(yNorm - 0.52) * 7);
-      c.lerp(skyColorsWarm, warmFactor * 0.45);
-      skyColors.push(c.r, c.g, c.b);
-    }
-    skyGeo.setAttribute('color', new THREE.Float32BufferAttribute(skyColors, 3));
-    const skyMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false });
-    const sky = new THREE.Mesh(skyGeo, skyMat);
-    scene.add(sky);
+    // Golden-afternoon sky, sun, clouds and the reflections of them (sky.js)
+    const skyKit = createSky(THREE, scene, renderer);
+    setSkyEnv(skyKit.envTex);
 
-    // Soft sun glow sprite for atmosphere
-    const glowCanvas = document.createElement('canvas');
-    glowCanvas.width = 128; glowCanvas.height = 128;
-    const gctx = glowCanvas.getContext('2d');
-    const grad = gctx.createRadialGradient(64, 64, 0, 64, 64, 64);
-    grad.addColorStop(0, 'rgba(255,244,214,0.9)');
-    grad.addColorStop(1, 'rgba(255,244,214,0)');
-    gctx.fillStyle = grad;
-    gctx.fillRect(0, 0, 128, 128);
-    const glowTex = new THREE.CanvasTexture(glowCanvas);
-    const sunGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, transparent: true, depthWrite: false, fog: false }));
-    sunGlow.scale.set(140, 140, 1);
-    sunGlow.position.set(200, 160, -300);
-    scene.add(sunGlow);
-
-    // Drifting clouds for a more alive, realistic sky
-    function makeCloudTexture() {
-      const c = document.createElement('canvas');
-      c.width = 128; c.height = 64;
-      const ctx = c.getContext('2d');
-      for (let i = 0; i < 6; i++) {
-        const cx = 20 + Math.random() * 88, cy = 20 + Math.random() * 24, r = 14 + Math.random() * 16;
-        const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-        g.addColorStop(0, 'rgba(255,255,255,0.9)');
-        g.addColorStop(1, 'rgba(255,255,255,0)');
-        ctx.fillStyle = g;
-        ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
-      }
-      return c;
-    }
-    const cloudMat = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(makeCloudTexture()), transparent: true, opacity: 0.8, depthWrite: false, fog: false });
-    const clouds = [];
-
-    const hemi = new THREE.HemisphereLight(0xcfe8ff, 0x445566, 0.85);
+    const hemi = new THREE.HemisphereLight(0xdbe4f2, 0xb8977a, 2.3);
     scene.add(hemi);
-    const sun = new THREE.DirectionalLight(0xfff3d6, 1.25);
-    sun.position.set(80, 140, 60);
+    const sun = new THREE.DirectionalLight(0xffc98a, 3.4);
     sun.castShadow = true;
-    sun.shadow.camera.left = -150;
-    sun.shadow.camera.right = 150;
-    sun.shadow.camera.top = 150;
-    sun.shadow.camera.bottom = -150;
-    sun.shadow.mapSize.width = 1024;
-    sun.shadow.mapSize.height = 1024;
-    scene.add(sun);
+    sun.shadow.camera.left = -140;
+    sun.shadow.camera.right = 140;
+    sun.shadow.camera.top = 140;
+    sun.shadow.camera.bottom = -140;
+    sun.shadow.mapSize.width = 2048;
+    sun.shadow.mapSize.height = 2048;
+    sun.shadow.normalBias = 0.25;
+    scene.add(sun, sun.target);
+    skyKit.aimSun(sun, new THREE.Vector3());
 
     const CITY_SIZE = 260;
 
@@ -389,11 +342,11 @@ export default function SkylineSwingerMobile() {
       const c = document.createElement('canvas');
       c.width = 256; c.height = 256;
       const ctx = c.getContext('2d');
-      ctx.fillStyle = '#4a5058';
+      ctx.fillStyle = '#7d7b79';
       ctx.fillRect(0, 0, 256, 256);
       // subtle noise speckle
       for (let i = 0; i < 900; i++) {
-        const shade = 60 + Math.random() * 40;
+        const shade = 85 + Math.random() * 65;
         ctx.fillStyle = `rgba(${shade},${shade + 4},${shade + 8},0.5)`;
         ctx.fillRect(Math.random() * 256, Math.random() * 256, 1.5, 1.5);
       }
@@ -404,6 +357,8 @@ export default function SkylineSwingerMobile() {
     }
     const roadCanvas = makeRoadTexture();
     const roadTexture = new THREE.CanvasTexture(roadCanvas);
+    roadTexture.colorSpace = THREE.SRGBColorSpace;
+    roadTexture.anisotropy = 4;
     roadTexture.wrapS = THREE.RepeatWrapping;
     roadTexture.wrapT = THREE.RepeatWrapping;
     roadTexture.repeat.set(CITY_SIZE / 6, CITY_SIZE / 6);
@@ -420,67 +375,69 @@ export default function SkylineSwingerMobile() {
     // Two canvases share one window layout: the colour map (light wall, dark
     // glass) and an emissive map (black except lit windows) so lit windows
     // glow instead of being darkened by the building tint.
+    // A third canvas says how shiny each spot is: walls are rough, glass is a mirror
+    // (green = roughness, blue = metalness, as three.js reads them).
+    function canvasTexture(c, colour) {
+      const t = new THREE.CanvasTexture(c);
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.anisotropy = 4;
+      if (colour) t.colorSpace = THREE.SRGBColorSpace;
+      return t;
+    }
     function makeFacadeTextures() {
-      const c = document.createElement('canvas');
-      const e = document.createElement('canvas');
-      c.width = e.width = 128; c.height = e.height = 256;
-      const ctx = c.getContext('2d');
-      const ectx = e.getContext('2d');
-      ctx.fillStyle = '#d8dde4';
-      ctx.fillRect(0, 0, 128, 256);
-      ectx.fillStyle = '#000';
-      ectx.fillRect(0, 0, 128, 256);
-      const cols = 6, rows = 12;
-      const cw = 128 / cols, rh = 256 / rows;
+      const mk = (fill) => {
+        const c = document.createElement('canvas');
+        c.width = 256; c.height = 512;
+        const x = c.getContext('2d');
+        x.fillStyle = fill; x.fillRect(0, 0, 256, 512);
+        return [c, x];
+      };
+      const [c, ctx] = mk('#f1ece4'), [e, ectx] = mk('#000'), [s, sctx] = mk('rgb(0,225,0)');
+      const cols = 4, rows = 4, cw = 256 / cols, rh = 512 / rows;
+      for (let i = 0; i < 1500; i++) { // faint plaster grain
+        ctx.fillStyle = Math.random() < 0.5 ? 'rgba(255,255,255,0.10)' : 'rgba(70,50,30,0.07)';
+        ctx.fillRect(Math.random() * 256, Math.random() * 512, 2, 2);
+      }
       for (let r = 0; r < rows; r++) {
+        ctx.fillStyle = 'rgba(60,45,35,0.22)'; ctx.fillRect(0, r * rh, 256, 3); // floor line
         for (let col = 0; col < cols; col++) {
-          const lit = Math.random() < 0.4;
-          const x = col * cw + cw * 0.15, y = r * rh + rh * 0.2, ww = cw * 0.7, wh = rh * 0.6;
-          ctx.fillStyle = lit ? '#ffe096' : '#1a2230';
-          ctx.fillRect(x, y, ww, wh);
-          if (lit) { ectx.fillStyle = '#ffd890'; ectx.fillRect(x, y, ww, wh); }
+          const lit = Math.random() < 0.18;
+          const x = col * cw + cw * 0.16, y = r * rh + rh * 0.2, ww = cw * 0.68, wh = rh * 0.6;
+          ctx.fillStyle = 'rgba(40,30,25,0.55)'; ctx.fillRect(x - 3, y - 3, ww + 6, wh + 6); // frame
+          ctx.fillStyle = 'rgba(255,255,255,0.75)'; ctx.fillRect(x - 5, y + wh + 3, ww + 10, 5); // sill
+          const v = 150 + Math.random() * 50;
+          ctx.fillStyle = `rgb(${v * 0.82},${v * 0.95},${v * 1.1})`; ctx.fillRect(x, y, ww, wh);
+          sctx.fillStyle = `rgb(0,${18 + Math.random() * 22},235)`; sctx.fillRect(x, y, ww, wh);
+          ctx.fillStyle = 'rgba(40,30,25,0.8)'; ctx.fillRect(x + ww / 2 - 1.5, y, 3, wh); // middle bar
+          sctx.fillStyle = 'rgb(0,200,0)'; sctx.fillRect(x + ww / 2 - 1.5, y, 3, wh);
+          if (lit) { ectx.fillStyle = '#ffc870'; ectx.fillRect(x, y, ww, wh); }
         }
       }
-      return [c, e];
+      return [c, e, s];
     }
-    const [facadeCanvas, facadeEmissiveCanvas] = makeFacadeTextures();
-    const facadeTexture = new THREE.CanvasTexture(facadeCanvas);
-    facadeTexture.wrapS = THREE.RepeatWrapping;
-    facadeTexture.wrapT = THREE.RepeatWrapping;
-    const facadeEmissiveTexture = new THREE.CanvasTexture(facadeEmissiveCanvas);
-    facadeEmissiveTexture.wrapS = THREE.RepeatWrapping;
-    facadeEmissiveTexture.wrapT = THREE.RepeatWrapping;
+    const [facadeCanvas, facadeEmissiveCanvas, facadeShineCanvas] = makeFacadeTextures();
+    const facadeTexture = canvasTexture(facadeCanvas, true);
+    const facadeEmissiveTexture = canvasTexture(facadeEmissiveCanvas, true);
+    const facadeShineTexture = canvasTexture(facadeShineCanvas, false);
 
     // Procedural mullion-grid texture for glass-tower facades — regular dark
     // grid lines over a cool glass tint, distinct from the lit-window concrete look
     function makeGlassTexture() {
       const c = document.createElement('canvas');
-      c.width = 128; c.height = 256;
+      c.width = 256; c.height = 512;
       const ctx = c.getContext('2d');
-      ctx.fillStyle = '#7fb2d8';
-      ctx.fillRect(0, 0, 128, 256);
-      const cols = 8, rows = 16;
-      ctx.strokeStyle = 'rgba(20,30,40,0.5)';
-      ctx.lineWidth = 2;
-      for (let col = 0; col <= cols; col++) {
-        const x = (128 / cols) * col;
-        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 256); ctx.stroke();
+      const cols = 5, rows = 6, cw = 256 / cols, rh = 512 / rows;
+      for (let r = 0; r < rows; r++) for (let col = 0; col < cols; col++) {
+        const v = 200 + Math.random() * 45;
+        ctx.fillStyle = `rgb(${v * 0.78},${v * 0.92},${v})`;
+        ctx.fillRect(col * cw, r * rh, cw, rh);
       }
-      for (let r = 0; r <= rows; r++) {
-        const y = (256 / rows) * r;
-        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(128, y); ctx.stroke();
-      }
-      // occasional bright reflective panel
-      for (let i = 0; i < 10; i++) {
-        ctx.fillStyle = `rgba(255,255,255,${0.05 + Math.random() * 0.15})`;
-        const cw = 128 / cols, rh = 256 / rows;
-        ctx.fillRect(Math.floor(Math.random() * cols) * cw, Math.floor(Math.random() * rows) * rh, cw, rh);
-      }
+      ctx.fillStyle = '#2b3946';
+      for (let col = 0; col <= cols; col++) ctx.fillRect(col * cw - 2, 0, 4, 512);
+      for (let r = 0; r <= rows; r++) ctx.fillRect(0, r * rh - 3, 256, 6);
       return c;
     }
-    const glassTexture = new THREE.CanvasTexture(makeGlassTexture());
-    glassTexture.wrapS = THREE.RepeatWrapping;
-    glassTexture.wrapT = THREE.RepeatWrapping;
+    const glassTexture = canvasTexture(makeGlassTexture(), true);
 
     // ---------- City ----------
     const buildings = [];
@@ -500,7 +457,7 @@ export default function SkylineSwingerMobile() {
     // { type, building, doorPos, streetSpawn, exitYaw, hutDoorPos, roofSpawn } — one per building
     const enterables = [];
     function buildingColor() {
-      const palette = [0x3a4a63, 0x4a5a73, 0x2f3d52, 0x5a6a83, 0x445a6b, 0x36445a];
+      const palette = [0xe8cfa6, 0xd9a47c, 0xc48c74, 0xf0e4d0, 0xb9c4cc, 0x9fb3a8, 0xe3b7a0, 0xa88f78]; // sand, peach, terracotta, cream, stone, sage
       return palette[Math.floor(Math.random() * palette.length)];
     }
     for (let x = -CITY_SIZE + 30; x < CITY_SIZE - 30; x += 22) {
@@ -513,18 +470,23 @@ export default function SkylineSwingerMobile() {
 
         const tex = (isGlass ? glassTexture : facadeTexture).clone();
         tex.needsUpdate = true;
-        tex.repeat.set(Math.max(1, Math.round(w / 4)), Math.max(1, Math.round(h / 6)));
+        tex.repeat.set(Math.max(1, Math.round(w / 8)), Math.max(1, Math.round(h / 12)));
+        let shineTex = null;
         let emissiveTex = null;
         if (!isGlass) {
           emissiveTex = facadeEmissiveTexture.clone();
           emissiveTex.needsUpdate = true;
           emissiveTex.repeat.copy(tex.repeat);
+          shineTex = facadeShineTexture.clone();
+          shineTex.needsUpdate = true;
+          shineTex.repeat.copy(tex.repeat);
         }
         const facadeMat = isGlass
-          ? new THREE.MeshStandardMaterial({ map: tex, color: 0xbcd9ec, roughness: 0.15, metalness: 0.85 })
+          ? new THREE.MeshStandardMaterial({ map: tex, color: 0xcfe4f2, roughness: 0.07, metalness: 0.95, envMap: skyKit.envTex, envMapIntensity: 1.1 })
           : new THREE.MeshStandardMaterial({
-              map: tex, color: buildingColor(), roughness: 0.75, metalness: 0.15,
-              emissiveMap: emissiveTex, emissive: 0xffffff, emissiveIntensity: 0.9
+              map: tex, color: buildingColor(), roughness: 1, metalness: 1, roughnessMap: shineTex, metalnessMap: shineTex,
+              envMap: skyKit.envTex, envMapIntensity: 1,
+              emissiveMap: emissiveTex, emissive: 0xffffff, emissiveIntensity: 0.45
             });
         const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), facadeMat);
         b.position.set(x + (Math.random() - 0.5) * 6, h / 2, z + (Math.random() - 0.5) * 6);
@@ -582,6 +544,9 @@ export default function SkylineSwingerMobile() {
           const h2 = 6 + Math.random() * 14;
           const tier = new THREE.Mesh(new THREE.BoxGeometry(w2, h2, d2), facadeMat);
           tier.position.set(b.position.x, h + h2 / 2, b.position.z);
+          // plain wall colour on its roof instead of windows
+          const tuv = tier.geometry.attributes.uv;
+          for (let i = 8; i < 12; i++) tuv.setXY(i, 0.004, 0.02);
           tier.castShadow = true;
           scene.add(tier);
           b.userData.decor = [tier];
@@ -814,24 +779,6 @@ export default function SkylineSwingerMobile() {
       }
       return { x: pad.position.x, y: top, z: pad.position.z, half };
     })();
-
-    // Populate clouds now that CITY_SIZE is known
-    for (let i = 0; i < 14; i++) {
-      const s = new THREE.Sprite(cloudMat);
-      const scale = 40 + Math.random() * 50;
-      s.scale.set(scale, scale * 0.5, 1);
-      s.position.set((Math.random() - 0.5) * CITY_SIZE * 3, 130 + Math.random() * 70, (Math.random() - 0.5) * CITY_SIZE * 3);
-      s.userData.speed = 1.5 + Math.random() * 2;
-      scene.add(s);
-      clouds.push(s);
-    }
-    function updateClouds(dt) {
-      const bound = CITY_SIZE * 3;
-      for (const c of clouds) {
-        c.position.x += c.userData.speed * dt;
-        if (c.position.x > bound) c.position.x = -bound;
-      }
-    }
 
     // ---------- Nobody walks through buildings ----------
     // Push a point (feet at feetY, radius r) back out through the nearest side
@@ -3534,11 +3481,9 @@ export default function SkylineSwingerMobile() {
     }
     carRef.current = { toggle: toggleCar };
 
-    // the sky dome + sun glow travel with the camera (the world is bigger than the dome now)
-    function followSky() {
-      sky.position.set(camera.position.x, 0, camera.position.z);
-      sunGlow.position.set(camera.position.x + 200, 160, camera.position.z - 300);
-    }
+    // the sky travels with the camera (the world is bigger than the dome)
+    const sunSolids = [buildings, roofParts];
+    function followSky(dt) { skyKit.update(dt, camera, sunSolids, !!insideBuilding); }
     function animate() {
       animationId = requestAnimationFrame(animate);
       try {
@@ -3547,6 +3492,7 @@ export default function SkylineSwingerMobile() {
         reportError('frame', err);
       }
     }
+    let debugView = null; // ?debug: [cameraPos, lookAt]
     let simDt = 0; // ?debug fast-forward: fixed steps, no rendering
     function frame() {
       // danger sense slows time a little while a boss attack is incoming
@@ -3560,11 +3506,10 @@ export default function SkylineSwingerMobile() {
         focus.interrupt();
         if (focusRingRef.current) focusRingRef.current.style.display = 'none';
         updateParticles(dt);
-        updateClouds(dt);
         updateCars(dt);
         updatePedestrians(dt, t);
         realHero.update(dt, { mode: 'idle', speed: 0, anchor: null });
-        followSky();
+        followSky(dt);
         if (!simDt) renderer.render(scene, camera);
         return;
       }
@@ -3601,7 +3546,6 @@ export default function SkylineSwingerMobile() {
       if (insideBuilding) updateIndoorPeople(dt, t);
       updateProjectiles(dt);
       updateParticles(dt);
-      updateClouds(dt);
       updateCars(dt);
       updatePedestrians(dt, t);
       outskirts.update(dt, t, hero.position);
@@ -3610,11 +3554,10 @@ export default function SkylineSwingerMobile() {
       updateDirt(dt);
       updateWaterSplash(dt);
       // the sun (and its shadow box) follows the hero so shadows work out of town too
-      sun.position.set(hero.position.x + 80, 140, hero.position.z + 60);
-      sun.target.position.set(hero.position.x, 0, hero.position.z);
-      sun.target.updateMatrixWorld();
+      skyKit.aimSun(sun, hero.position);
       updateCamera(dt, t);
-      followSky();
+      if (debugView) { camera.position.fromArray(debugView[0]); camera.lookAt(...debugView[1]); }
+      followSky(dt);
       updateWebLine();
       updateOrbs(dt, t);
       if (indoorMeds.length) updateMedicine(dt, t);
@@ -3871,6 +3814,7 @@ export default function SkylineSwingerMobile() {
         zip: () => startZip(),
         web: (on) => { webPressed = on; if (!on) releaseSwing(); },
         get wallRun() { return wallRun; },
+        view: (p, l) => { debugView = p ? [p, l] : null; }, skyKit, renderer, sun, hemi,
         camDist: (d) => { debugCamDist = d; },
         get zoomLevel() { return zoomLevel; },
         get scope() { return scope; },

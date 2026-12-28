@@ -2,7 +2,7 @@
 // Each car in the city starts as a simple box car; once the models load, its
 // box is swapped for a real model (wheels spin and the front ones steer).
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { metalEnvTex } from './surfaces.js';
+import { skyEnvTex } from './surfaces.js';
 
 // kind → file, top speed when the hero drives it, how often it shows up in traffic
 export const CAR_KINDS = {
@@ -38,12 +38,13 @@ export function loadCarModels(onDone) {
       gltf.scene.traverse((o) => {
         if (!o.isMesh) return;
         o.castShadow = true; o.receiveShadow = true;
-        if (CAR_KINDS[kind].shiny && o.material) {
+        if (o.material && 'roughness' in o.material) {
           // glossy paint that reflects the sky
-          o.material.roughness = 0.38;
-          o.material.metalness = 0.35;
-          const env = metalEnvTex();
-          if (env) { o.material.envMap = env; o.material.envMapIntensity = 0.8; }
+          const own = CAR_KINDS[kind].shiny;
+          o.material.roughness = own ? 0.22 : 0.28;
+          o.material.metalness = own ? 0.45 : 0.25;
+          const env = skyEnvTex();
+          if (env) { o.material.envMap = env; o.material.envMapIntensity = 1; }
           o.material.needsUpdate = true;
         }
       });
