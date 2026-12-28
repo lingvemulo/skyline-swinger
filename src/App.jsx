@@ -10,7 +10,7 @@ import { mountChat } from './chat/chat-ui.js';
 import { createStory, MISSIONS, normalizeProgress } from './story.js';
 import { createNami } from './nami.js';
 import { footprintTexture } from './mud.js';
-import { createSky, useRichColours, HAZE } from './sky.js';
+import { createSky, useRichColours, HAZE, WATER } from './sky.js';
 import { loadCarModels, dressCar, randomCarKind } from './cars.js';
 import { createOutskirts } from './outskirts.js';
 import { createFocus, REWARDS, FOCUS_SEGMENTS } from './focus.js';
@@ -57,6 +57,7 @@ export default function SkylineSwingerMobile() {
   const zipRef = useRef(null);
   const carRef = useRef(null); // { toggle() } get in / out of a car
   const [carUi, setCarUi] = useState(null); // 'near' | 'drive' | null
+  const [swimUi, setSwimUi] = useState(null); // { air: 0-100, under } while Carl swims
   const [kissUi, setKissUi] = useState(false); // Nami is right next to Carl
   const zoomRef = useRef(null); // { by(f), scope() } from the game loop
   const [scopeZoom, setScopeZoom] = useState(0); // 0 = binoculars off, else the magnification shown
@@ -1058,7 +1059,7 @@ export default function SkylineSwingerMobile() {
     const _bodies = [];
     function separateBodies(namiObj, kissing) {
       _bodies.length = 0;
-      const heroFree = !driving && !zip && !wallRun;
+      const heroFree = !driving && !zip && !wallRun && !swim;
       if (heroFree) _bodies.push({ pos: hero.position, feet: hero.position.y - 1.5, inv: 0.35, hero: true });
       if (insideBuilding) {
         const o = insideBuilding.group.position;
@@ -1119,7 +1120,7 @@ export default function SkylineSwingerMobile() {
     heroShadow.rotation.x = -Math.PI / 2;
     scene.add(heroShadow);
     function getGroundHeightBelow(x, y, z) {
-      let top = 0;
+      let top = outskirts.floorY(x, z);
       for (const list of [buildings, roofParts]) for (const b of list) {
         const p = b.geometry.parameters;
         const halfW = p.width / 2, halfD = p.depth / 2;
@@ -1821,6 +1822,7 @@ export default function SkylineSwingerMobile() {
     function heroAnimState() {
       const sp = Math.hypot(heroVelocity.x, heroVelocity.z);
       let mode = 'idle';
+      if (swim) return { mode: swim.moving ? 'swim' : 'tread', speed: sp, anchor: null };
       if (zip) mode = 'zip';
       else if (wallRun) mode = 'wall';
       else if (isSwinging) mode = 'swing';
@@ -1933,11 +1935,11 @@ export default function SkylineSwingerMobile() {
     // splashes when the hero wades in the sea
     let splashT = 0;
     function updateWaterSplash(dt) {
-      if (driving || insideBuilding || !outskirts.inWater(hero.position.x, hero.position.z) || hero.position.y > 2.2) return;
+      if (driving || insideBuilding || !outskirts.inWater(hero.position.x, hero.position.z) || hero.position.y > 2.2 || (swim && swim.depth > 0.5)) return;
       const sp = Math.hypot(heroVelocity.x, heroVelocity.z);
       splashT -= dt;
       if (sp > 1 && splashT <= 0) {
-        splashT = 0.18;
+        splashT = swim ? 0.32 : 0.18;
         spawnBurst(new THREE.Vector3(hero.position.x, 0.4, hero.position.z), 0xe8f6ff, 4, { speed: 3, life: 0.4, gravity: -14, size: 0.5 });
       }
     }
@@ -2165,7 +2167,7 @@ export default function SkylineSwingerMobile() {
       return null;
     }
     function startZip() {
-      if (insideBuilding || zip || story.inCutscene || driving) return;
+      if (insideBuilding || zip || story.inCutscene || driving || (swim && swim.depth > 0.5)) return;
       setScope(false);
       const target = findZipTarget();
       if (!target) { showMsg('Nothing to zip to — look at a building!', 1200); return; }
@@ -2287,7 +2289,8 @@ export default function SkylineSwingerMobile() {
     }
 
     function checkGround() {
-      onGround = hero.position.y <= 1.5001;
+      const base = 1.5 + outskirts.floorY(hero.position.x, hero.position.z); // the sea floor slopes down
+      onGround = hero.position.y <= base + 0.0001;
       for (const list of [buildings, roofParts]) for (const b of list) {
         const bb = new THREE.Box3().setFromObject(b);
         if (hero.position.x > bb.min.x - 0.5 && hero.position.x < bb.max.x + 0.5 &&
@@ -2299,10 +2302,120 @@ export default function SkylineSwingerMobile() {
           }
         }
       }
-      if (hero.position.y < 1.5) {
-        hero.position.y = 1.5;
+      // walking down the beach into the water: stick to the slope
+      if (hero.position.y < base || (base < 1.499 && onGroundPrev && heroVelocity.y <= 0 && hero.position.y < base + 0.35)) {
+        hero.position.y = base;
         heroVelocity.y = 0;
         onGround = true;
+      }
+    }
+
+    // ---------- Swimming ----------
+    // Out past the shallows Carl swims: joystick to move, UP / DIVE to go up and
+    // down. Under water his air runs out slowly; when it's gone he floats up
+    // for a breath (it never hurts him).
+    const SWIM_TOP = 1.8;      // hero.position.y while swimming on the surface
+    const AIR_SECS = 30;
+    let swim = null;           // { depth, moving, forced, tilt, bubbleT }
+    let air = 1, diveHeld = false, swimTipShown = false, swimUiLast = '';
+    function sfxSplash(big) { playNoise({ duration: big ? 0.5 : 0.25, gain: big ? 0.3 : 0.14, filterFreq: big ? 1500 : 1100 }); }
+    function wantsSwim() {
+      if (insideBuilding || driving || zip || wallRun) return false;
+      const p = hero.position;
+      if (outskirts.floorY(p.x, p.z) > (swim ? -1.0 : -1.15)) return false;
+      if (outskirts.overPier(p.x, p.z) && p.y > 0.4) return false; // climbs onto the pier
+      return swim ? !isSwinging : p.y <= SWIM_TOP;
+    }
+    function startSwim() {
+      const vy = heroVelocity.y, hard = vy < -8 || isSwinging;
+      if (isSwinging) releaseSwing();
+      swim = { rising: true, depth: Math.max(0, SWIM_TOP - hero.position.y), moving: false, forced: false, tilt: 0, bubbleT: 0.5, vy: Math.max(-7, Math.min(0, vy * 0.3)) };
+      onGround = onGroundPrev = false;
+      heroVelocity.y = 0;
+      hero.rotation.z = 0;
+      sfxSplash(hard);
+      spawnBurst(new THREE.Vector3(hero.position.x, 0.5, hero.position.z), 0xe8f6ff, hard ? 22 : 6, { speed: hard ? 9 : 3, life: 0.7, gravity: -16, size: 0.7 });
+      if (!swimTipShown) { swimTipShown = true; showMsg(isTouch ? 'Hold DIVE to go under, UP to come back' : 'Hold F to dive, Space to come up', 3500); }
+    }
+    function endSwim() {
+      if (!swim) return;
+      swim = null;
+      diveHeld = false;
+      heroRig.flip.rotation.x = 0;
+      heroRig.flip.position.set(0, 0, 0);
+    }
+    function updateSwim(dt, t, moveX, moveZ, moveMag) {
+      const p = hero.position, SPEED = 3.2, ease = Math.min(1, dt * 3.5);
+      swim.moving = moveMag > 0.12;
+      heroVelocity.x += (moveX * SPEED - heroVelocity.x) * ease;
+      heroVelocity.z += (moveZ * SPEED - heroVelocity.z) * ease;
+      if (air <= 0 && !swim.forced) { swim.forced = true; showMsg('Out of air! Floating up for a breath', 2200); }
+      const canDive = !focus.focusing && !scope;
+      const wantY = swim.forced ? 3 : jumpPressed ? 2.4 : diveHeld && canDive ? -2.4 : 0;
+      swim.vy += (wantY - swim.vy) * ease;
+      if (wantY < 0 || swim.depth < 0.1) swim.rising = false; // walked in: float up to the top first
+      if ((swim.depth < 1.1 || swim.rising) && wantY >= 0) {
+        // near the top: float at the surface and bob with the waves
+        p.y += (SWIM_TOP + Math.sin(t * 1.7) * 0.06 - p.y) * Math.min(1, dt * 3);
+        swim.vy = Math.max(-7, Math.min(0, swim.vy));
+      }
+      heroVelocity.y = swim.vy;
+      p.addScaledVector(heroVelocity, dt);
+      collideWalls();
+      const low = outskirts.floorY(p.x, p.z) + 2.3; // belly just above the sand
+      if (p.y < Math.min(low, SWIM_TOP)) { p.y += (Math.min(low, SWIM_TOP) - p.y) * Math.min(1, dt * 8); swim.vy = Math.max(0, swim.vy); }
+      if (p.y > SWIM_TOP + 0.07) { p.y = SWIM_TOP + 0.07; swim.vy = Math.min(0, swim.vy); }
+      const wasUnder = swim.depth > 0.5;
+      swim.depth = SWIM_TOP - p.y;
+      const under = swim.depth > 0.5;
+      if (under !== wasUnder) {
+        sfxSplash(false);
+        spawnBurst(new THREE.Vector3(p.x, 0.45, p.z), 0xe8f6ff, 7, { speed: 3.5, life: 0.5, gravity: -14, size: 0.6 });
+      }
+      if (under) {
+        air = Math.max(0, air - dt / AIR_SECS);
+        swim.bubbleT -= dt;
+        if (swim.bubbleT <= 0) {
+          swim.bubbleT = 0.5 + Math.random() * 0.7;
+          const f = hero.rotation.y;
+          spawnBurst(new THREE.Vector3(p.x + Math.sin(f) * 1.1, p.y - 1.2, p.z + Math.cos(f) * 1.1), 0xdff7ff, 3, { speed: 0.8, life: 1.3, gravity: 2.5, size: 0.35 });
+        }
+      } else {
+        air = Math.min(1, air + dt / 3);
+        if (air > 0.4) swim.forced = false; // a proper breath before he can dive again
+      }
+      if (swim.moving) hero.rotation.y += angDiff(Math.atan2(moveX, moveZ), hero.rotation.y) * Math.min(1, dt * 5);
+      // tip the body up or down, turning around his middle (which is at the waterline height)
+      const tiltTo = swim.moving && under ? Math.max(-0.9, Math.min(0.9, -swim.vy * 0.32)) : 0;
+      swim.tilt += (tiltTo - swim.tilt) * Math.min(1, dt * 4);
+      const py = -1.4;
+      heroRig.flip.rotation.x = swim.tilt;
+      heroRig.flip.position.set(0, py * (1 - Math.cos(swim.tilt)), -py * Math.sin(swim.tilt));
+      if (dirt > 0) dirt = Math.max(0, dirt - dt * 0.3); // the sea washes the mud off
+      wet = 1;
+      onGround = onGroundPrev = false;
+      outskirts.clampHero(p);
+    }
+    function updateSwimUi() {
+      const ui = swim ? { air: Math.round(air * 50) * 2, under: swim.depth > 0.5 } : null;
+      const key = ui ? `${ui.air}${ui.under}` : '';
+      if (key !== swimUiLast) { swimUiLast = key; setSwimUi(ui); }
+      if (!swim) air = 1;
+    }
+    // under the surface everything fades into blue-green water
+    let underNow = false;
+    function updateUnderwaterView() {
+      const c = camera.position;
+      const under = !insideBuilding && c.y < 0.3 && outskirts.floorY(c.x, c.z) < -0.2;
+      if (under === underNow) return;
+      underNow = under;
+      scene.fog.color.setHex(under ? WATER : HAZE);
+      scene.fog.near = under ? 2 : 130;
+      scene.fog.far = under ? 52 : 540;
+      skyKit.uniforms.under.value = under ? 1 : 0;
+      if (!insideBuilding) { // softer light down there
+        sun.intensity = SUN_OUTSIDE * (under ? 0.5 : 1);
+        hemi.intensity = HEMI_OUTSIDE * (under ? 0.75 : 1);
       }
     }
 
@@ -2328,7 +2441,13 @@ export default function SkylineSwingerMobile() {
       const moveMag = Math.min(1, Math.hypot(fwdAmt, rightAmt));
       lastMove.set(moveX, 0, moveZ);
       if (wallCd > 0) wallCd -= dt;
-      if (zip || wallRun) { updateZipWall(dt, t, moveX, moveZ); return; }
+      if (zip || wallRun) { endSwim(); updateZipWall(dt, t, moveX, moveZ); return; }
+      if (wantsSwim()) {
+        if (!swim) startSwim();
+        updateSwim(dt, t, moveX, moveZ, moveMag);
+        return;
+      }
+      endSwim();
 
       if (isSwinging) {
         heroVelocity.y += GRAVITY * dt;
@@ -2554,6 +2673,12 @@ export default function SkylineSwingerMobile() {
         finalPos.z += (Math.random() - 0.5) * shakeMag;
         if (shakeT <= 0) shakeMag = 0;
       }
+      if (swim) {
+        // stay clearly above or clearly below the waterline, and off the sea floor
+        if (swim.depth > 0.9) finalPos.y = Math.min(finalPos.y, -0.15);
+        else finalPos.y = Math.max(finalPos.y, 0.75);
+        finalPos.y = Math.max(finalPos.y, outskirts.floorY(finalPos.x, finalPos.z) + 0.5);
+      } else if (!insideBuilding && finalPos.y < 0.6 && outskirts.inWater(finalPos.x, finalPos.z)) finalPos.y = 0.6; // wading
       if (insideBuilding) {
         // keep the camera on the hero's side of walls, floors and ceilings
         const toCam = finalPos.clone().sub(camLookAt);
@@ -3111,7 +3236,7 @@ export default function SkylineSwingerMobile() {
       const feetY = hero.position.y - 1.5;
       const diff = Math.max(0, feetY - groundY);
       heroShadow.scale.setScalar(Math.max(0.3, 1 - diff * 0.04));
-      heroShadow.material.opacity = Math.max(0.05, 0.5 - diff * 0.02);
+      heroShadow.material.opacity = swim ? 0 : Math.max(0.05, 0.5 - diff * 0.02);
     }
 
     // ---------- Bosses, danger sense and dodge ----------
@@ -3190,7 +3315,7 @@ export default function SkylineSwingerMobile() {
       hero.add(senseGroup);
     }
     function doDodge() {
-      if (dodgeCooldown > 0 || insideBuilding || driving) return;
+      if (dodgeCooldown > 0 || insideBuilding || driving || swim) return;
       const side = joystick.active ? joystick.x : keyAxis().x || (Math.random() < 0.5 ? -1 : 1);
       let dir = bosses.dodgeDir(side) || story.dodgeDir(side);
       if (!dir) {
@@ -3483,7 +3608,7 @@ export default function SkylineSwingerMobile() {
 
     // the sky travels with the camera (the world is bigger than the dome)
     const sunSolids = [buildings, roofParts];
-    function followSky(dt) { skyKit.update(dt, camera, sunSolids, !!insideBuilding); }
+    function followSky(dt) { updateUnderwaterView(); skyKit.update(dt, camera, sunSolids, !!insideBuilding || underNow); }
     function animate() {
       animationId = requestAnimationFrame(animate);
       try {
@@ -3501,6 +3626,7 @@ export default function SkylineSwingerMobile() {
       const t = clock.getElapsedTime();
       story.update(dt, t);
       if (story.inCutscene) {
+        endSwim();
         // movie scene: the story drives the camera; the hero and enemies wait
         if (driving) getOutOfCar();
         focus.interrupt();
@@ -3517,7 +3643,8 @@ export default function SkylineSwingerMobile() {
       updateDodge(dt, t);
       if (invincibleT > 0) invincibleT -= dt;
       if (attackCooldownT > 0) attackCooldownT -= dt;
-      if (webPressed && !isSwinging && !insideBuilding && !driving) startSwing();
+      if (webPressed && !isSwinging && !insideBuilding && !driving && !(swim && swim.depth > 0.5)) { endSwim(); startSwing(); }
+      if (swim) fightRequested = false; // FIGHT is DIVE in the sea
       if (fightRequested && driving) { fightRequested = false; sfxHorn(); }
       if (fightRequested) {
         fightRequested = false;
@@ -3539,6 +3666,7 @@ export default function SkylineSwingerMobile() {
       if (!driving) updateBuildingEntry(dt);
       updateFleeingDrivers(dt, t);
       updateCarUi();
+      updateSwimUi();
       updateInterior(dt);
       updateEnemies(dt, t);
       bosses.update(dt, t);
@@ -3549,6 +3677,7 @@ export default function SkylineSwingerMobile() {
       updateCars(dt);
       updatePedestrians(dt, t);
       outskirts.update(dt, t, hero.position);
+      outskirts.sea.update(dt, t, hero.position, underNow);
       nami.update(dt, t);
       separateBodies(nami, nami.kissing);
       updateDirt(dt);
@@ -3681,7 +3810,8 @@ export default function SkylineSwingerMobile() {
       }
     }
     function onJumpEnd(e) { e.stopPropagation(); jumpPressed = false; }
-    function onFightStart(e) { e.stopPropagation(); fightRequested = true; }
+    function onFightStart(e) { e.stopPropagation(); fightRequested = true; diveHeld = !!swim; }
+    function onFightEnd(e) { e.stopPropagation(); diveHeld = false; }
 
     // ---------- Keyboard + mouse (laptops/desktops) ----------
     // WASD/arrows move, drag to look, Space jump, hold E web, F fight.
@@ -3708,7 +3838,7 @@ export default function SkylineSwingerMobile() {
       keys.add(k);
       if (k === ' ') onJumpStart(noop);
       if (k === 'e') { if (insideBuilding) useRequested = true; else webPressed = true; }
-      if (k === 'f') fightRequested = true;
+      if (k === 'f') onFightStart(noop);
       if (k === 'q') doDodge();
       if (k === 'r') startZip();
       if (k === 'b') setScope(!scope);
@@ -3723,6 +3853,7 @@ export default function SkylineSwingerMobile() {
       const k = e.key.toLowerCase();
       keys.delete(k);
       if (k === ' ') jumpPressed = false;
+      if (k === 'f') diveHeld = false;
       if (k === 'e') onWebEnd(noop);
       if (k === 'c') focus.press(false);
     }
@@ -3730,6 +3861,7 @@ export default function SkylineSwingerMobile() {
       focus.press(false);
       if (keys.has('e')) onWebEnd(noop);
       keys.clear();
+      diveHeld = false;
       jumpPressed = false;
       mouseLook.active = false;
     }
@@ -3787,6 +3919,8 @@ export default function SkylineSwingerMobile() {
 
     const fightBtn = fightBtnRef.current;
     fightBtn.addEventListener('touchstart', onFightStart, { passive: true });
+    fightBtn.addEventListener('touchend', onFightEnd, { passive: true });
+    fightBtn.addEventListener('touchcancel', onFightEnd, { passive: true });
 
     window.addEventListener('resize', onResize);
     const resizeObs = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
@@ -3814,6 +3948,7 @@ export default function SkylineSwingerMobile() {
         zip: () => startZip(),
         web: (on) => { webPressed = on; if (!on) releaseSwing(); },
         get wallRun() { return wallRun; },
+        get swim() { return swim; }, get air() { return air; }, setAir: (v) => { air = v; }, dive: (on) => { diveHeld = on; }, up: (on) => { jumpPressed = on; },
         view: (p, l) => { debugView = p ? [p, l] : null; }, skyKit, renderer, sun, hemi,
         camDist: (d) => { debugCamDist = d; },
         get zoomLevel() { return zoomLevel; },
@@ -3858,6 +3993,8 @@ export default function SkylineSwingerMobile() {
       jumpBtn.removeEventListener('touchend', onJumpEnd);
       jumpBtn.removeEventListener('touchcancel', onJumpEnd);
       fightBtn.removeEventListener('touchstart', onFightStart);
+      fightBtn.removeEventListener('touchend', onFightEnd);
+      fightBtn.removeEventListener('touchcancel', onFightEnd);
       window.removeEventListener('resize', onResize);
       if (resizeObs) resizeObs.disconnect();
       renderer.dispose();
@@ -4003,6 +4140,16 @@ export default function SkylineSwingerMobile() {
             }} />
           </div>
 
+          {/* Air bar: while Carl is under water, or catching his breath */}
+          {swimUi && (swimUi.under || swimUi.air < 100) && (
+            <div style={{ position: 'absolute', top: 32, left: '50%', transform: 'translateX(-50%)', display: 'flex', alignItems: 'center', gap: 6, color: '#fff', fontSize: 11, fontWeight: 'bold', textShadow: '0 1px 2px #000', pointerEvents: 'none', zIndex: 5 }}>
+              AIR
+              <div style={{ width: 130, height: 12, background: 'rgba(0,0,0,0.45)', borderRadius: 8, border: '2px solid rgba(255,255,255,0.5)', overflow: 'hidden' }}>
+                <div style={{ width: `${swimUi.air}%`, height: '100%', background: swimUi.air > 25 ? '#38bdf8' : '#ffb347', transition: 'width 0.3s linear' }} />
+              </div>
+            </div>
+          )}
+
           {hitFlash && (
             <div style={{
               position: 'absolute', inset: 0, background: 'rgba(255,0,0,0.25)', pointerEvents: 'none'
@@ -4042,7 +4189,7 @@ export default function SkylineSwingerMobile() {
             color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center',
             fontSize: 13, fontWeight: 'bold', userSelect: 'none'
           }}>
-            JUMP
+            {swimUi ? 'UP' : 'JUMP'}
           </div>
 
           {/* Web button */}
@@ -4062,7 +4209,7 @@ export default function SkylineSwingerMobile() {
             color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center',
             fontSize: 13, fontWeight: 'bold', userSelect: 'none'
           }}>
-            FIGHT
+            {swimUi ? 'DIVE' : 'FIGHT'}
           </div>
 
           {/* Focus Charge: the ring around the hero (moved every frame by updateFocus) */}

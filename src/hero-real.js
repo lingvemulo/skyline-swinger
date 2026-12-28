@@ -21,6 +21,7 @@ const HERO_H = 2.5; // game hero height
 const BASE = {
   idle: 'Idle_Loop', walk: 'Walk_Loop', jog: 'Jog_Fwd_Loop', sprint: 'Sprint_Loop',
   jump: 'Jump_Loop', fall: 'Jump_Loop', swing: 'Jump_Loop', zip: 'Jump_Loop', wall: 'Sprint_Loop',
+  swim: 'Swim_Fwd_Loop', tread: 'Swim_Idle_Loop',
 };
 
 export function loadRealHero(THREE, rig) {

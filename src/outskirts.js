@@ -11,10 +11,11 @@
 //   update(dt, t, heroPos)
 // }
 
-export const WORLD = { minX: -560, maxX: 560, minZ: -440, maxZ: 620 };
+export const WORLD = { minX: -560, maxX: 560, minZ: -600, maxZ: 620 };
 const SHORE_Z = -360;  // sand ends / sea starts
 const SAND_Z = -262;   // city ground ends at -260
 
+import { createSea, seaFloorY, SEA_Y } from './sea.js';
 import { skyEnvTex } from './surfaces.js';
 import { makeMudPuddle } from './mud.js';
 
@@ -94,9 +95,13 @@ export function createOutskirts(THREE, scene, opts) {
   });
 
   // ---------- ground ----------
-  const grass = new THREE.Mesh(new THREE.PlaneGeometry(2600, 2600), new THREE.MeshStandardMaterial({ map: grassTex, roughness: 1 }));
+  // stops at the shore: past that the sea floor slopes down (sea.js)
+  const GRASS_D = 1300 - SHORE_Z;
+  const grassGeo = new THREE.PlaneGeometry(2600, GRASS_D);
+  for (let i = 0, uv = grassGeo.attributes.uv; i < uv.count; i++) uv.setY(i, uv.getY(i) * GRASS_D / 2600);
+  const grass = new THREE.Mesh(grassGeo, new THREE.MeshStandardMaterial({ map: grassTex, roughness: 1 }));
   grass.rotation.x = -Math.PI / 2;
-  grass.position.y = -0.04;
+  grass.position.set(0, -0.04, SHORE_Z + GRASS_D / 2);
   grass.receiveShadow = true;
   scene.add(grass);
 
@@ -386,7 +391,7 @@ export function createOutskirts(THREE, scene, opts) {
   scene.add(trunks, leaves, pines);
 
   // ---------- BEACH (south) ----------
-  const sand = flat(WORLD.maxX - WORLD.minX + 400, SAND_Z - SHORE_Z + 14, new THREE.MeshStandardMaterial({ map: sandTex, roughness: 1 }), 0, 0.006, (SAND_Z + SHORE_Z) / 2 - 8);
+  const sand = flat(WORLD.maxX - WORLD.minX + 400, SAND_Z - SHORE_Z, new THREE.MeshStandardMaterial({ map: sandTex, roughness: 1 }), 0, 0.006, (SAND_Z + SHORE_Z) / 2);
   mapShapes.push({ x: 0, z: (SAND_Z + SHORE_Z) / 2, w: 1400, d: SAND_Z - SHORE_Z, color: '#e2cb93' });
   // wet sand by the water
   flat(1520, 6, new THREE.MeshStandardMaterial({ color: 0xd9c08c, roughness: 0.5, transparent: true, opacity: 0.7 }), 0, 0.01, SHORE_Z + 2);
@@ -415,7 +420,7 @@ export function createOutskirts(THREE, scene, opts) {
   waveTex.anisotropy = 4;
   const seaMat = new THREE.MeshStandardMaterial({
     map: waterTex, color: 0x8fd0e6, roughness: 0.12, metalness: 0.35, transparent: true, opacity: 0.93,
-    normalMap: waveTex, envMap: skyEnvTex(), envMapIntensity: 1,
+    normalMap: waveTex, envMap: skyEnvTex(), envMapIntensity: 1, side: THREE.DoubleSide,
   });
   const sea = flat(3000, 1400, seaMat, 0, 0.32, SHORE_Z - 700);
   mapShapes.push({ x: 0, z: SHORE_Z - 300, w: 3000, d: 600, color: '#2f86b8' });
@@ -449,6 +454,12 @@ export function createOutskirts(THREE, scene, opts) {
   }
   mapShapes.push({ x: PIER_X, z: (PIER_Z0 + PIER_Z1) / 2, w: 7, d: deckLen, color: '#a87b4f' });
   obstacles.push({ x: PIER_X, z: (PIER_Z0 + SHORE_Z) / 2, hw: 3.6, hd: (PIER_Z0 - SHORE_Z) / 2 });
+  // pier legs reach down to the sea floor
+  const pierLegGeo = new THREE.CylinderGeometry(0.25, 0.25, 16, 6);
+  for (let z = SHORE_Z - 6; z > PIER_Z1; z -= 8) for (const dx of [-3.2, 3.2]) {
+    const l = new THREE.Mesh(pierLegGeo, woodMat); l.position.set(PIER_X + dx, -7.6, z); scene.add(l);
+  }
+  const sea3d = createSea(THREE, scene, { SHORE_Z, PIER_X, sandTex, minZ: WORLD.minZ });
   // lifeguard tower
   function lifeguard(x, z) {
     for (const [dx, dz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
@@ -716,5 +727,7 @@ export function createOutskirts(THREE, scene, opts) {
   const mudPoolAt = (x, z) => { for (const m of muds) for (const p of m.pools) if (Math.hypot(x - p.x, z - p.z) < p.r) return p; return null; };
   const showerAt = (x, z) => showers.find(s => Math.abs(x - s.x) < 0.95 && z > s.z - 1.05 && z < s.z + 0.9) || null; // inside the cubicle
   const bodies = () => beachPeople.filter(b => b.mode !== 'swim' && b.p.group.visible).map(b => b.p.group);
-  return { carBlocked, clampHero, inWater, mapShapes, parkedSpots, update, bodies, mudAt, mudPoolAt, showerAt, showers, muds, SHORE_Z, PIER_X, PIER_Y };
+  const floorY = (x, z) => seaFloorY(x, z, SHORE_Z);
+  const overPier = (x, z) => Math.abs(x - PIER_X) < 4 && z > PIER_Z1 - 0.5;
+  return { floorY, overPier, sea: sea3d, SEA_Y, carBlocked, clampHero, inWater, mapShapes, parkedSpots, update, bodies, mudAt, mudPoolAt, showerAt, showers, muds, SHORE_Z, PIER_X, PIER_Y };
 }

@@ -4,6 +4,7 @@
 // looked up, so the sky stays cheap to draw every frame.
 
 export const SUN_DIR = [0.42, 0.55, -0.72]; // towards the sun (the sea is at -z)
+export const WATER = 0x1f86a6;              // colour you see far away under the sea
 export const HAZE = 0xe9d2b8;               // horizon + fog colour
 
 const NOISE = /* glsl */`
@@ -106,6 +107,7 @@ export function createSky(THREE, scene, renderer) {
     clouds: { value: bakeClouds(THREE, renderer, sunDir) },
     drift: { value: 0 },
     haze: { value: new THREE.Color(HAZE) },
+    under: { value: 0 }, waterCol: { value: new THREE.Color().setHex(WATER, THREE.LinearSRGBColorSpace) }, // 1 while the camera is under the sea
     ground: { value: 0 }, // 1 while making the reflection map (street colour below the horizon)
   };
   const mat = new THREE.ShaderMaterial({
@@ -113,7 +115,7 @@ export function createSky(THREE, scene, renderer) {
     vertexShader: 'varying vec3 vDir; varying vec2 vUv; void main() { vDir = position; vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
     fragmentShader: `
       varying vec3 vDir; varying vec2 vUv;
-      uniform vec3 sunDir, haze; uniform sampler2D clouds; uniform float drift, ground;
+      uniform vec3 sunDir, haze, waterCol; uniform float under; uniform sampler2D clouds; uniform float drift, ground;
       void main() {
         vec3 d = normalize(vDir);
         float h = max(d.y, 0.0), s = max(dot(d, sunDir), 0.0);
@@ -134,6 +136,7 @@ export function createSky(THREE, scene, renderer) {
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
+        if (under > 0.5) gl_FragColor.rgb = waterCol; // exactly the fog colour (fog isn't tone mapped)
       }`,
   });
   const dome = new THREE.Mesh(new THREE.SphereGeometry(480, 48, 32), mat);
